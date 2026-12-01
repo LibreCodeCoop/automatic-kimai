@@ -503,7 +503,10 @@ final class ManualPublicationTest extends TestCase
             'verified_user_id'=>1,'profile_id'=>'test-worker',
             'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
         ]);
+        $generation=$this->store->legacyHandoffGeneration();
         $this->connect($this->url.'/');
+        self::assertSame($generation,$this->store->legacyHandoffGeneration());
+        PublicationGate::assertLegacyCutoverReady($this->store,$this->store->profile(),1);
         self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);
         $this->connect(str_replace('127.0.0.1','localhost',$this->url));
         self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);

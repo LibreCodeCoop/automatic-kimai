@@ -109,15 +109,24 @@ final class LegacyHistoryImporterTest extends TestCase
         self::assertSame($hashes,array_map('hash_file',
             array_fill(0,count($files),'sha256'),$files));
 
-        // A verified no-op import must preserve a completed handoff.
+        // A verified no-op import must preserve the entire handoff.
         $store=new \App\AutomaticKimai\LocalStore($this->target);
-        $store->write('cutover.json',[
+        $marker=[
             'writer'=>'php','supervised_cutover_completed'=>true,
             'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
-        ]);
+            'verified_user_id'=>1,'profile_id'=>'worker',
+            'connection_generation'=>null,
+            'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+            'import_revisions'=>\App\AutomaticKimai\LegacyImportRevision::read($store),
+        ];
+        $store->write('cutover.json',$marker);
         $second=$importer->import($this->legacy,$this->target,1,'worker');
         self::assertSame(0,array_sum($second['newly_imported']));
-        self::assertTrue($store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertSame($marker,$store->read('cutover.json'));
+        \App\AutomaticKimai\PublicationGate::assertLegacyCutoverReady($store,new \App\AutomaticKimai\Profile([
+            'profile_id'=>'worker','timezone'=>'America/Sao_Paulo',
+            'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
+        ]),1);
         $db=$this->open($this->target.'/ledger.sqlite3');
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM sessions')->fetchColumn());
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM intents')->fetchColumn());
