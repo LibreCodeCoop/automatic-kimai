@@ -116,7 +116,8 @@ final class SettingsSyncServiceTest extends TestCase
         self::assertSame($originalNcPass,$a->credentials()['NEXTCLOUD_APP_PASSWORD']);
         self::assertSame('false',$restored['KIMAI_AUTO_PREVIEW_OPT_IN']);
         self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$restored);
-        self::assertTrue(\App\AutomaticKimai\PublicationGate::hasNativeOrigin($originalB));
+        self::assertFalse(\App\AutomaticKimai\PublicationGate::hasNativeOrigin($originalB));
+        self::assertTrue(\App\AutomaticKimai\PublicationGate::needsNativeConfirmation($originalB));
         self::assertSame('review_only',$originalB->profile()->get('sync_mode'));
         self::assertFalse($originalB->sources()['telegram']);
         self::assertTrue($originalB->sources()['telegram_setup']);

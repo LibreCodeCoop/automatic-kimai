@@ -79,11 +79,15 @@ deve substituir outro publicador sem um corte operacional verificado.
 ### Atualização de instalações legadas
 
 Instalações novas não precisam de nenhuma autorização de migração. Ao
-configurar a conta pela primeira vez, o aplicativo registra a origem local
-da instalação automaticamente. Uma restauração em um dispositivo novo
-também registra essa origem, sem copiar a autorização de outro dispositivo.
+configurar explicitamente a conta pela primeira vez, o aplicativo registra
+a origem local da instalação automaticamente. Restaurar configurações
+em outro dispositivo não comprova a origem da instalação nem a exclusividade
+do publicador da conta: a coleta e a análise continuam disponíveis, mas
+a publicação requer a verificação única descrita abaixo. Uma restauração
+sobre uma instalação já verificada preserva sua origem e os bloqueios locais.
 
-Após atualizar uma instalação antiga sem origem conhecida, a tela
+Após atualizar uma instalação antiga ou restaurar em um dispositivo sem
+origem conhecida, a tela
 **Informar horas** informa se é necessária uma verificação pelo responsável
 pela implantação. Não é possível comprovar a exclusividade de um
 publicador legado em outro computador pela interface local. O responsável
@@ -92,8 +96,8 @@ os dispositivos da conta, impedir sua reinicialização e, quando possível,
 revogar a credencial específica do publicador antigo. Verifique também
 que não restaram publicações de resultado incerto.
 
-Somente para uma instalação antiga verificada como nativa, sem histórico
-legado, execute uma vez no runtime e no diretório de dados da instalação:
+Somente para uma instalação verificada como nativa (inclusive após
+restauração), sem histórico legado, execute uma vez no runtime e no diretório de dados da instalação:
 
 ```sh
 php artisan automatic-kimai:complete-cutover --native-upgrade --verified-exclusive-writer

@@ -31,7 +31,7 @@ final class PublicationGate
         if (self::requiresLegacyCutover($store)) {
             self::assertLegacyCutoverReady($store,$profile,$userId);
         } elseif (!self::hasNativeOrigin($store)) {
-            throw new RuntimeException('A origem desta instalação antiga precisa ser verificada pelo responsável pela implantação antes de publicar.');
+            throw new RuntimeException('A origem desta instalação precisa ser verificada pelo responsável pela implantação antes de publicar.');
         }
     }
 

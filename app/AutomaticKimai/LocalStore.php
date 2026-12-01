@@ -235,7 +235,7 @@ final class LocalStore
         $this->withPublicationLock(fn()=>$this->mergeCredentials($new));
     }
 
-    /** Called under the publication lock before initial setup or restore. */
+    /** Called under the publication lock before explicit initial setup, never restore. */
     public function registerFreshInstallation(): void
     {
         $this->withPublicationLock(function () {

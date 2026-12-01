@@ -5,7 +5,7 @@
 @endif
 @if($needsNativeConfirmation)
 <div class="notice" role="status">
-<p><strong>Verificação única de instalação antiga</strong></p>
+<p><strong>Verificação única de instalação antiga ou restaurada</strong></p>
 <p>Esta instalação não possui informação suficiente para distinguir uma instalação comum de uma migração. Solicite ao responsável pela implantação a verificação de que não há publicador Python ativo para esta conta e a regularização da origem local. Não é necessário configurar uma flag de escrita.</p>
 </div>
 @endif

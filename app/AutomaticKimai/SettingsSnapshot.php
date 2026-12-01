@@ -141,7 +141,8 @@ final class SettingsSnapshot
     public static function restore(LocalStore $store,array $snapshot): void
     {
         $store->withPublicationLock(function () use ($store,$snapshot) {
-            $store->registerFreshInstallation();
+            // Portable settings can belong to an account still served by
+            // the legacy writer. A restore does not establish local origin.
             self::restoreLocked($store,$snapshot);
         });
     }

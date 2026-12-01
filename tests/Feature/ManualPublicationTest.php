@@ -655,6 +655,45 @@ final class ManualPublicationTest extends TestCase
         self::assertSame(0,$this->state()['post_count']);
     }
 
+    public function test_restoring_settings_on_new_device_does_not_authorize_publication(): void
+    {
+        $source=new LocalStore($this->store->root().'/backup-origin');
+        try {
+            $source->registerFreshInstallation();
+            $source->saveProfile(new Profile([
+                'profile_id'=>'test-worker','timezone'=>'America/Sao_Paulo',
+                'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
+            ]));
+            $source->saveCredentials([
+                'KIMAI_BASE_URL'=>$this->url,'KIMAI_API_TOKEN'=>$this->token,
+                'KIMAI_AUTO_PREVIEW_OPT_IN'=>'true',
+            ]);
+            $source->write('cutover.json',$this->verifiedHandoff());
+            $snapshot=\App\AutomaticKimai\SettingsSnapshot::fromStore($source,true);
+            \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);
+            self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+            self::assertTrue(PublicationGate::needsNativeConfirmation($this->store));
+            self::assertFileDoesNotExist($this->store->root().'/cutover.json');
+            $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+            // Saving the restored connection again is not fresh setup.
+            $this->connect();
+            self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+            $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+            self::assertSame(0,$this->state()['post_count']);
+            // The same operator verification used for old native installs
+            // authorizes a restored device after external exclusivity checks.
+            self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',[
+                '--native-upgrade'=>true,'--verified-exclusive-writer'=>true,
+            ]));
+            $this->post('http://localhost/manual',$this->entry())
+                ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+            self::assertSame(1,$this->state()['post_count']);
+        } finally {
+            foreach (glob($source->root().'/*')?:[] as $path)@unlink($path);
+            @rmdir($source->root());
+        }
+    }
+
     public function test_endpoint_change_through_snapshot_restore_invalidates_legacy_handoff(): void
     {
         $this->connect();
