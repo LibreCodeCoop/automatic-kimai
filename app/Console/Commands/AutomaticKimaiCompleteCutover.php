@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 
 use App\AutomaticKimai\KimaiClient;
 use App\AutomaticKimai\LegacyCutoverAudit;
+use App\AutomaticKimai\LegacyImportRevision;
 use App\AutomaticKimai\LocalStore;
 use App\AutomaticKimai\PublicationGate;
 use Illuminate\Console\Command;
@@ -58,6 +59,10 @@ final class AutomaticKimaiCompleteCutover extends Command
                         !hash_equals($digest,LegacyCutoverAudit::snapshotDigest($source))) {
                         throw new RuntimeException('History parity or frozen snapshot verification failed');
                     }
+                    (new LegacyCutoverAudit())->verifyPublishedRecords($source,$api,$me['id'],$profile->zone);
+                    if (!hash_equals($digest,LegacyCutoverAudit::snapshotDigest($source))) {
+                        throw new RuntimeException('Frozen snapshot changed during remote verification');
+                    }
                     $store->write('cutover.json',[
                         'writer'=>'php','supervised_cutover_completed'=>true,
                         'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
@@ -65,6 +70,7 @@ final class AutomaticKimaiCompleteCutover extends Command
                         'history_snapshot_sha256'=>$digest,'snapshot_digest_format'=>'sqlite_files_v1',
                         'verified_at_utc'=>gmdate('c'),
                         'connection_generation'=>$store->legacyHandoffGeneration(),
+                        'import_revisions'=>LegacyImportRevision::read($store),
                     ]);
                 }
                 $this->line('CUTOVER_VERIFIED kimai_writes=0');

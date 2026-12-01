@@ -20,7 +20,8 @@ final class LegacyAudioImporter
             (DIRECTORY_SEPARATOR==='/'&&(fileperms($sourceFile)&0077)!==0)) {
             throw new RuntimeException('Legacy audio metadata must be owner-private');
         }
-        $old=new PDO('sqlite:file:'.$sourceFile.'?mode=ro',null,null,[
+        $old=new PDO('sqlite:'.$sourceFile,null,null,[
+            \Pdo\Sqlite::ATTR_OPEN_FLAGS=>\Pdo\Sqlite::OPEN_READONLY,
             PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
             PDO::ATTR_TIMEOUT=>15,
@@ -38,6 +39,7 @@ final class LegacyAudioImporter
 
         $dest=TelegramAudio::open($targetFile);
         $dest->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
+        $dest->exec('PRAGMA synchronous=FULL');
         $existing=$dest->prepare('SELECT telegram_capture,telegram_playback,
             telegram_communication,probe_ok FROM samples WHERE timestamp_utc=?');
         $insert=$dest->prepare('INSERT INTO samples(
@@ -69,6 +71,7 @@ final class LegacyAudioImporter
                 $insert->execute(array_map(static fn($key)=>$row[$key],$columns));
                 $copied++;
             }
+            if ($copied>0)LegacyImportRevision::advance($dest,bin2hex(random_bytes(16)));
             $dest->commit();
         } catch (Throwable $e) {
             if ($dest->inTransaction())$dest->rollBack();

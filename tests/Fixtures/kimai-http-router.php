@@ -68,7 +68,12 @@ switch ($method.' '.$path) {
         }
         break;
     default:
-        if ($method==='DELETE' && preg_match('~^/api/timesheets/([1-9][0-9]*)$~D',$path,$match)) {
+        if ($method==='GET' && preg_match('~^/api/timesheets/([1-9][0-9]*)$~D',$path,$match)) {
+            foreach ($state['timesheets']??[] as $row) {
+                if ($row['id']===(int)$match[1]){$body=$row;break;}
+            }
+            if ($body===null){$status=404;$body=['error'=>'not found'];}
+        } elseif ($method==='DELETE' && preg_match('~^/api/timesheets/([1-9][0-9]*)$~D',$path,$match)) {
             $state['timesheets']=array_values(array_filter(
                 $state['timesheets']??[],
                 static fn($row)=>$row['id']!==(int)$match[1]

@@ -354,7 +354,7 @@ final class ManualPublicationTest extends TestCase
     {
         if (DIRECTORY_SEPARATOR!=='/')self::markTestSkipped('Legacy Python snapshot import uses POSIX paths');
         $this->connect();
-        $source=$this->store->root().'/fixture-legacy';
+        $source=$this->store->root().'/fixture%20legacy';
         mkdir($source,0700);
         mkdir($source.'/cooperator_agent_state',0700);
         try {
@@ -368,8 +368,10 @@ final class ManualPublicationTest extends TestCase
             $db->exec('CREATE TABLE publications(
                 idempotency_key TEXT PRIMARY KEY,approval_id TEXT UNIQUE,state TEXT,
                 payload_json TEXT,remote_id INTEGER,reason_code TEXT,created_utc TEXT,updated_utc TEXT)');
+            $payload=['begin'=>'2026-11-10T09:00:00-03:00','end'=>'2026-11-10T10:00:00-03:00',
+                'project'=>41,'activity'=>25,'description'=>'fixture','billable'=>false];
             $db->prepare('INSERT INTO publications VALUES (?,?,?,?,?,?,?,?)')->execute([
-                'fixture-key','fixture-approval','confirmed','{"description":"fixture"}',
+                'fixture-key','fixture-approval','confirmed',json_encode($payload,JSON_THROW_ON_ERROR),
                 777,null,gmdate('c'),gmdate('c'),
             ]);
             $db=null;
@@ -389,8 +391,61 @@ final class ManualPublicationTest extends TestCase
             self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
             self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
             $db=new \PDO('sqlite:'.$outboxFile);
-            $db->prepare('UPDATE publications SET payload_json=?')->execute(['{"description":"fixture"}']);
+            $db->prepare('UPDATE publications SET payload_json=?')->execute([json_encode($payload,JSON_THROW_ON_ERROR)]);
             $db=null;
+            // Same user/catalog on an empty or different Kimai is not enough.
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            $state=$this->state();
+            $remote=$payload+['id'=>777,'user'=>1,'exported'=>false,'duration'=>3600];
+            $state['timesheets']=[array_replace($remote,['description'=>'unrelated'])];
+            file_put_contents($this->stateFile,json_encode($state,JSON_THROW_ON_ERROR));
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            $state['timesheets']=[array_replace($remote,['user'=>2])];
+            file_put_contents($this->stateFile,json_encode($state,JSON_THROW_ON_ERROR));
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            $state['timesheets']=[$remote];
+            file_put_contents($this->stateFile,json_encode($state,JSON_THROW_ON_ERROR));
+
+            // A snapshot older than the imported archive cannot authorize
+            // completion, even if its own outbox has no unresolved rows.
+            $target=new \PDO('sqlite:'.$this->store->ledgerFile());
+            $target->prepare('INSERT INTO legacy_publications VALUES(?,?,?,?,?,?,?,?)')->execute([
+                'newer-key','newer-approval','sending','{}',null,null,gmdate('c'),gmdate('c'),
+            ]);
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            $target->exec("DELETE FROM legacy_publications WHERE idempotency_key='newer-key'");
+            $target=null;
+            $target=new \PDO('sqlite:'.$this->store->reviewQueueFile());
+            $target->prepare('INSERT INTO legacy_review_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')->execute([
+                'newer-review','2026-11-10','2026-11-10T09:00:00-03:00','2026-11-10T10:00:00-03:00',
+                'draft','{}','fixture',null,null,null,gmdate('c'),gmdate('c'),
+            ]);
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            $target->exec("DELETE FROM legacy_review_sessions WHERE id='newer-review'");
+            $target=null;
+
+            // Audio liveness alone cannot replace the copied historical row.
+            $audioFile=$source.'/telegram_audio_metadata.sqlite3';
+            $audio=\App\AutomaticKimai\TelegramAudio::open($audioFile);
+            $oldTime=new DateTimeImmutable('2026-11-10T15:00:00+00:00');
+            $flags=['telegram_capture'=>false,'telegram_playback'=>false,'telegram_communication'=>false];
+            \App\AutomaticKimai\TelegramAudio::record($audio,$flags,$oldTime);
+            $audio=null;
+            $native=\App\AutomaticKimai\TelegramAudio::open($this->store->root().'/telegram_audio_metadata.sqlite3');
+            $now=new DateTimeImmutable('now',new DateTimeZone('UTC'));
+            foreach ([30,15,0] as $seconds) {
+                $at=$now->modify('-'.$seconds.' seconds');
+                \App\AutomaticKimai\TelegramAudio::record($native,$flags,$at);
+                \App\AutomaticKimai\AudioRuntime::record($this->store,$at);
+            }
+            $native=null;
+            $audit=(new \App\AutomaticKimai\LegacyCutoverAudit())->inspect($source,$this->store->root(),1,'test-worker');
+            self::assertTrue($audit['php_audio_runtime_recent']);
+            self::assertSame(1,$audit['blocker_counts']['legacy_audio_metadata_differences']);
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            self::assertSame(0,Artisan::call('automatic-kimai:import-legacy',[
+                '--legacy-cache'=>$source,'--apply-import'=>true,
+            ]));
             self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',$options));
             PublicationGate::assertLegacyCutoverReady($this->store,$this->store->profile(),1);
             $this->connect(str_replace('127.0.0.1','localhost',$this->url));
@@ -408,6 +463,20 @@ final class ManualPublicationTest extends TestCase
             foreach (glob($source.'/*')?:[] as $file)@unlink($file);
             @rmdir($source);
         }
+    }
+
+    public function test_scheduled_approved_publisher_requires_current_consent(): void
+    {
+        $this->connect();
+        self::assertSame(1,Artisan::call('automatic-kimai:publish-approved',['--post-approved'=>true]));
+        $this->store->saveProfile(new Profile(array_replace($this->store->profile()->toArray(),[
+            'sync_mode'=>'preview_nonbillable','allow_auto_nonbillable_preview'=>true,
+        ])));
+        $this->store->saveCredentials(['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true']);
+        self::assertSame(0,Artisan::call('automatic-kimai:publish-approved',['--post-approved'=>true]));
+        $this->connect();
+        self::assertSame(1,Artisan::call('automatic-kimai:publish-approved',['--post-approved'=>true]));
+        self::assertSame(0,$this->state()['post_count']);
     }
 
     public function test_fresh_writer_preflight_requires_automatic_consent_and_no_legacy_snapshot(): void

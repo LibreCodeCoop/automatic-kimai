@@ -161,6 +161,30 @@ final class PublicationGateTest extends TestCase
         PublicationGate::assertManualReady($this->store,$this->profile(false),1);
     }
 
+    public function test_revisions_block_a_restored_marker_only_after_history_commit(): void
+    {
+        $ledger=new \App\AutomaticKimai\Ledger($this->store->ledgerFile(),1,'worker');
+        $ledger->close();
+        $db=new \PDO('sqlite:'.$this->store->ledgerFile());
+        $marker=$this->gate();
+        $this->store->write('cutover.json',$marker);
+        $db->beginTransaction();
+        \App\AutomaticKimai\LegacyImportRevision::advance($db,str_repeat('a',32));
+        $db->rollBack();
+        PublicationGate::assertManualReady($this->store,$this->profile(),1);
+        // First DB commits and second does not: previous JSON survives
+        // (or is restored after a crash) but its revision is no longer valid.
+        $db->beginTransaction();
+        \App\AutomaticKimai\LegacyImportRevision::advance($db,str_repeat('b',32));
+        $db->commit();
+        $this->store->write('cutover.json',$marker);
+        self::assertSame(['ledger.sqlite3'=>str_repeat('b',32)],
+            \App\AutomaticKimai\LegacyImportRevision::read($this->store));
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('migração');
+        PublicationGate::assertManualReady($this->store,$this->profile(),1);
+    }
+
     public function test_operator_handoff_check_never_accepts_missing_cutover(): void
     {
         $this->expectException(RuntimeException::class);

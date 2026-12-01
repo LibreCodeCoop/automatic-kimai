@@ -96,6 +96,7 @@ final class PublicationGate
         $state=$store->read('cutover.json');
         $generation=$store->legacyHandoffGeneration();
         if (($state['connection_generation']??null)!==$generation ||
+            ($state['import_revisions']??null)!==LegacyImportRevision::read($store) ||
             ($state['writer']??null)!=='php' ||
             ($state['supervised_cutover_completed']??null)!==true ||
             ($state['legacy_publisher_stopped']??null)!==true ||

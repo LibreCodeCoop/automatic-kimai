@@ -30,6 +30,8 @@ final class LegacyHistoryImporter
         'reason_code','created_utc','updated_utc',
     ];
 
+    public function __construct(private readonly int $commitTimeout=20) {}
+
     public function import(string $legacyCache,string $target,int $userId,string $profileId,
                            ?callable $verifyRemoteExtension=null): array
     {
@@ -150,15 +152,14 @@ final class LegacyHistoryImporter
             $updatedReview=$this->advanceVerifiedRows($newQueue,'legacy_review_sessions',
                 self::REVIEW_COLUMNS,$reviewRows);
 
-            // Only an actual publication-history change invalidates a
-            // completed handoff. Persist pending BEFORE either commit so
-            // interruption between independent DB commits fails closed.
-            if (array_sum($imported)+$updatedLedger+$updatedReview>0) {
-                $store->write('cutover.json',[
-                    'writer'=>'python','supervised_cutover_completed'=>false,
-                ]);
-            } else {
-                PublicationGate::beginLegacyMigration($store);
+            // SQLite's durable commit binds the revision to history itself.
+            // A restored old JSON marker cannot authorize a newer revision.
+            // If the first commit fails, rollback leaves both revisions intact.
+            $changed=array_sum($imported)+$updatedLedger+$updatedReview>0;
+            if ($changed) {
+                $revision=bin2hex(random_bytes(16));
+                LegacyImportRevision::advance($newLedger,$revision);
+                LegacyImportRevision::advance($newQueue,$revision);
             }
             $newLedger->commit();
             $newQueue->commit();
@@ -175,6 +176,13 @@ final class LegacyHistoryImporter
             // rerunning imports only missing samples, never overwrite flags.
             $audioReport=(new LegacyAudioImporter())->import(
                 $oldAudio,$target.'/telegram_audio_metadata.sqlite3');
+        }
+        if ($changed||($audioReport['new_samples']??0)>0) {
+            // The marker is only for diagnostics and backward compatibility;
+            // the revision check is the authoritative crash-safe gate.
+            $store->write('cutover.json',['writer'=>'python','supervised_cutover_completed'=>false]);
+        } else {
+            PublicationGate::beginLegacyMigration($store);
         }
         return [
             'mode'=>'local_history_import',
@@ -206,7 +214,8 @@ final class LegacyHistoryImporter
             (DIRECTORY_SEPARATOR==='/'&&(fileperms($path)&0077)!==0)) {
             throw new RuntimeException('Legacy source must exist and be private');
         }
-        $pdo=new PDO('sqlite:file:'.$path.'?mode=ro',null,null,[
+        $pdo=new PDO('sqlite:'.$path,null,null,[
+            \Pdo\Sqlite::ATTR_OPEN_FLAGS=>\Pdo\Sqlite::OPEN_READONLY,
             PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
             PDO::ATTR_TIMEOUT=>20,
@@ -220,11 +229,13 @@ final class LegacyHistoryImporter
 
     private function openTarget(string $path): PDO
     {
-        return new PDO('sqlite:'.$path,null,null,[
+        $db=new PDO('sqlite:'.$path,null,null,[
             PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
-            PDO::ATTR_TIMEOUT=>20,
+            PDO::ATTR_TIMEOUT=>$this->commitTimeout,
         ]);
+        $db->exec('PRAGMA synchronous=FULL');
+        return $db;
     }
 
     private function rows(PDO $db,string $table,array $columns): array

@@ -45,7 +45,9 @@ final class LegacyCutoverAuditTest extends TestCase
         } elseif ($kind==='outbox') {
             $db->exec('CREATE TABLE publications(idempotency_key TEXT,state TEXT)');
         } elseif ($kind==='audio') {
-            $db->exec('CREATE TABLE samples(id INTEGER PRIMARY KEY)');
+            $db->exec('CREATE TABLE samples(timestamp_utc TEXT PRIMARY KEY,
+                telegram_capture INTEGER,telegram_playback INTEGER,
+                telegram_communication INTEGER,probe_ok INTEGER)');
         } else {
             $db->exec('CREATE TABLE intents(intent_id TEXT,state TEXT)');
             $db->exec('CREATE TABLE sessions(session_id TEXT,remote_id INTEGER)');
@@ -85,7 +87,8 @@ final class LegacyCutoverAuditTest extends TestCase
         $this->insert($this->legacy.'/kimai_publish_outbox.sqlite3',
             "INSERT INTO publications VALUES('pub1','confirmed_preview'),('pub2','unknown')");
         $this->insert($this->legacy.'/telegram_audio_metadata.sqlite3',
-            "INSERT INTO samples VALUES(1),(2)");
+            "INSERT INTO samples VALUES('2026-11-10T12:00:00+00:00',0,0,0,1),
+            ('2026-11-10T12:00:15+00:00',0,0,0,1)");
         $this->insert($this->legacy.'/cooperator_agent_state/ledger.sqlite3',
             "INSERT INTO intents VALUES('i1','confirmed'),('i2','sending');
              INSERT INTO sessions VALUES('s1',44);
@@ -120,6 +123,7 @@ final class LegacyCutoverAuditTest extends TestCase
         self::assertSame(1,$result['blocker_counts']['human_declarations_missing']);
         self::assertSame(2,$result['counts']['legacy_audio_metadata_samples']);
         self::assertSame(1,$result['blocker_counts']['legacy_audio_metadata_needs_php_runtime']);
+        self::assertSame(2,$result['blocker_counts']['legacy_audio_metadata_differences']);
         foreach (['q1','q2','pub1','pub2','i1','i2','s1','digest-a','digest-b'] as $secret) {
             self::assertStringNotContainsString($secret,json_encode($result));
         }
@@ -137,7 +141,8 @@ final class LegacyCutoverAuditTest extends TestCase
     public function test_recent_consecutive_php_audio_samples_satisfy_audio_runtime_inventory(): void
     {
         $this->insert($this->legacy.'/telegram_audio_metadata.sqlite3',
-            'INSERT INTO samples VALUES(1),(2)');
+            "INSERT INTO samples VALUES('2026-11-10T12:00:00+00:00',0,0,0,1),
+            ('2026-11-10T12:00:15+00:00',0,0,0,1)");
         $store=new LocalStore($this->php);
         $db=TelegramAudio::open($this->php.'/telegram_audio_metadata.sqlite3');
         $now=new DateTimeImmutable('2026-11-15T16:00:31+00:00');
@@ -166,7 +171,7 @@ final class LegacyCutoverAuditTest extends TestCase
     public function test_audit_identifies_live_php_audio_without_authorizing_cutover(): void
     {
         $this->insert($this->legacy.'/telegram_audio_metadata.sqlite3',
-            'INSERT INTO samples VALUES(1)');
+            "INSERT INTO samples VALUES('2026-11-10T12:00:00+00:00',0,0,0,1)");
         $store=new LocalStore($this->php);
         $db=TelegramAudio::open($this->php.'/telegram_audio_metadata.sqlite3');
         $now=new DateTimeImmutable('now',new \DateTimeZone('UTC'));
@@ -179,6 +184,12 @@ final class LegacyCutoverAuditTest extends TestCase
             AudioRuntime::record($store,$at);
         }
         unset($db);
+        $missing=(new LegacyCutoverAudit())->inspect($this->legacy,$this->php);
+        self::assertTrue($missing['php_audio_runtime_recent']);
+        self::assertFalse($missing['state_parity_verified']);
+        self::assertSame(1,$missing['blocker_counts']['legacy_audio_metadata_differences']);
+        (new \App\AutomaticKimai\LegacyAudioImporter())->import(
+            $this->legacy.'/telegram_audio_metadata.sqlite3',$this->php.'/telegram_audio_metadata.sqlite3');
         $report=(new LegacyCutoverAudit())->inspect($this->legacy,$this->php);
         self::assertSame([], $report['blocker_codes']);
         self::assertTrue($report['php_audio_runtime_recent']);

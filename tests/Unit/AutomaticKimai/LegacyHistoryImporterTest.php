@@ -244,6 +244,69 @@ final class LegacyHistoryImporterTest extends TestCase
         }
     }
 
+    public function test_first_commit_failure_preserves_handoff_but_partial_commit_invalidates_it(): void
+    {
+        $this->fixture();
+        $importer=new LegacyHistoryImporter(1);
+        $importer->import($this->legacy,$this->target,1,'worker');
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $revision=\App\AutomaticKimai\LegacyImportRevision::read($store);
+        $marker=[
+            'writer'=>'php','supervised_cutover_completed'=>true,
+            'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+            'verified_user_id'=>1,'profile_id'=>'worker',
+            'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+            'import_revisions'=>$revision,
+        ];
+        $store->write('cutover.json',$marker);
+        $profile=new \App\AutomaticKimai\Profile([
+            'profile_id'=>'worker','timezone'=>'America/Sao_Paulo','customer_id'=>2,
+            'project_id'=>41,'activity_id'=>25,
+        ]);
+        $source=$this->open($this->legacy.'/kimai_publish_outbox.sqlite3');
+        $source->exec("INSERT INTO publications VALUES ('second','second-approval','confirmed','{}',778,NULL,'2026-11-10T14:00:00Z','2026-11-10T14:00:00Z')");
+        $source=null;
+        // A rollback-journal reader allows the writer to stage changes but
+        // prevents its COMMIT from obtaining an exclusive lock.
+        $reader=$this->open($this->target.'/ledger.sqlite3');
+        $reader->beginTransaction();
+        $reader->query('SELECT COUNT(*) FROM legacy_publications')->fetchColumn();
+        try {
+            $importer->import($this->legacy,$this->target,1,'worker');
+            self::fail('First commit should have failed');
+        } catch (\PDOException $e) {
+            self::assertStringContainsString('locked',$e->getMessage());
+        } finally {
+            $reader->rollBack();
+            $reader=null;
+        }
+        self::assertSame($marker,$store->read('cutover.json'));
+        self::assertSame($revision,\App\AutomaticKimai\LegacyImportRevision::read($store));
+        \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+
+        // This time only the second database is blocked. The first commit
+        // is durable even if the old JSON marker was never overwritten.
+        $reader=$this->open($this->target.'/review_queue.sqlite3');
+        $reader->beginTransaction();
+        $reader->query('SELECT COUNT(*) FROM legacy_review_sessions')->fetchColumn();
+        try {
+            $importer->import($this->legacy,$this->target,1,'worker');
+            self::fail('Second commit should have failed');
+        } catch (\PDOException $e) {
+            self::assertStringContainsString('locked',$e->getMessage());
+        } finally {
+            $reader->rollBack();
+            $reader=null;
+        }
+        self::assertSame($marker,$store->read('cutover.json'));
+        $after=\App\AutomaticKimai\LegacyImportRevision::read($store);
+        self::assertNotSame($revision['ledger.sqlite3'],$after['ledger.sqlite3']);
+        self::assertSame($revision['review_queue.sqlite3'],$after['review_queue.sqlite3']);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('migração');
+        \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+    }
+
     public function test_wrong_worker_identity_is_rejected_before_import(): void
     {
         $this->fixture();

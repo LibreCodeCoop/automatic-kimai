@@ -103,7 +103,9 @@ O parâmetro é uma declaração do operador após essa verificação externa,
 não uma prova automática nem uma nova configuração para instalações novas.
 Se existia um publicador Python, não use o modo nativo. Após interromper o
 publicador antigo, prepare uma cópia privada e consistente dos três bancos
-SQLite do histórico final (sem WAL, journal ou SHM ativos). Verifique que
+SQLite do histórico final (sem WAL, journal ou SHM ativos). Inclua também
+telegram_audio_metadata.sqlite3 na raiz da cópia se existir no cache legado,
+preservando os mesmos caminhos relativos. Verifique que
 a cópia e os registros remotos pertencem à conta e ao servidor configurados.
 No mesmo runtime e perfil PHP, execute:
 
@@ -113,14 +115,18 @@ php artisan automatic-kimai:migration-audit --legacy-cache=/caminho/snapshot --s
 php artisan automatic-kimai:complete-cutover --legacy-cache=/caminho/snapshot --verified-exclusive-writer
 ```
 
-A conclusão valida a identidade, o catálogo, a paridade do histórico e o
-hash do snapshot final, sob o bloqueio de publicação. Se houver divergência
-ou resultado remoto incerto, não prossiga até reconciliar os dados. Os
+A conclusão valida a identidade, o catálogo, a paridade do histórico, o
+hash do snapshot final e os registros publicados no Kimai configurado,
+sob o bloqueio de publicação. A paridade dos metadados de áudio é
+verificada separadamente da saúde do sampler. Se houver divergência ou
+resultado remoto incerto, não prossiga até reconciliar os dados. Os
 comandos não enviam lançamentos ao Kimai nem habilitam a publicação automática.
 
 Uma reimportação sem alterações no histórico de publicação ou rejeitada
 antes de gravar mantém a autorização existente; uma alteração real exige
-nova conclusão. Se houver falha entre commits, repita a importação a partir
+nova conclusão. As revisões do histórico são gravadas na mesma transação
+SQLite dos dados; um marcador antigo restaurado após queda de energia
+não autoriza uma revisão nova. Se houver falha entre commits, repita a importação a partir
 do snapshot final antes de concluir a migração. Uma troca de endereço
 bem-sucedida invalida a autorização anterior mesmo que se retorne ao
 endereço original. Uma falha ao salvar a conexão não invalida a autorização
@@ -130,7 +136,20 @@ A antiga flag de escrita não é mais uma configuração funcional. Um valor
 já habilitado pode permanecer exclusivamente dentro do arquivo de
 credenciais criptografado para permitir rollback compatível, sem ser
 consultado pela aplicação atual ou sincronizado com outros computadores.
-Uma alteração de endereço remove essa compatibilidade. Antes de retornar a
-uma versão anterior, verifique a exclusividade do publicador e reconcilie os
+Uma alteração de endereço remove essa compatibilidade. Versões antigas
+não compreendem as revisões transacionais. Antes de retornar a uma versão
+anterior, desative a publicação, verifique a exclusividade do publicador
+e reconcilie os
 lançamentos feitos desde o backup. Nunca reative um publicador antigo para
 contornar um bloqueio.
+
+A ativação de publicadores automáticos, inclusive o agendamento de
+aprovações, exige consentimento vigente. Salvar uma nova configuração da
+conta desativa esse consentimento. Lançamentos manuais confirmados não
+dependem dele.
+
+Uma instalação nova não dispõe de uma trava compartilhada com publicadores
+legados em outros computadores. Para migrar uma conta para o PHP,
+verifique e encerre esses publicadores antes de configurar um novo
+dispositivo. O controle de exclusividade entre dispositivos exigiria
+coordenação no servidor Kimai.

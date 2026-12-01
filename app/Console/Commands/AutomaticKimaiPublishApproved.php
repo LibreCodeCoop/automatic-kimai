@@ -36,6 +36,10 @@ final class AutomaticKimaiPublishApproved extends Command
                     throw new \RuntimeException('Kimai account is not configured');
                 }
                 $apply=(bool)$this->option('post-approved');
+                if ($apply && (!$profile->allowsAutomaticPublication() ||
+                    ($creds['KIMAI_AUTO_PREVIEW_OPT_IN']??'')!=='true')) {
+                    throw new \RuntimeException('Scheduled publication is not opted in');
+                }
                 $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
                 $publisher=new ApprovedSessionPublisher($api,$profile,
                     $store->reviewQueueFile(),$store->ledgerFile(),$store);
