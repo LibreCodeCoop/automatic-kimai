@@ -59,7 +59,7 @@ final class LegacyPolicyImportTest extends TestCase
         self::assertSame([-100991],$profile->get('work_messenger_dialog_ids'));
         self::assertSame(['Team A'],$profile->get('work_messenger_labels'));
         self::assertSame([], $this->private->credentials());
-        self::assertFileDoesNotExist($this->private->root().'/cutover.json');
+        self::assertFalse($this->private->read('cutover.json')['supervised_cutover_completed']);
         self::assertSame(0,Artisan::call('automatic-kimai:inherit-legacy-policy',[
             '--legacy-profile'=>$this->source,'--apply-policy'=>true
         ]));

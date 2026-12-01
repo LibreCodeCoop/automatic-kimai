@@ -74,3 +74,19 @@ Para trabalho comprovado fora do computador, utilize **Informar horas**, com dat
 Veja [Homologação](HOMOLOGATION.md) e [Checklist de release](RELEASE_CHECKLIST.md)
 para requisitos de instalação e distribuição. A versão de avaliação local não
 deve substituir outro publicador sem um corte operacional verificado.
+
+
+### Atualização de instalações legadas
+
+Antes de atualizar uma instalação de avaliação que compartilhava a conta com
+o publicador Python, desative o publicador antigo e reconcilie seus registros.
+Instalações antigas sem marcador nem histórico importado não podem ser
+identificadas de forma confiável como migrações. A troca do endereço do Kimai
+invalida a autorização de migração existente. Não copie essa autorização para
+outro servidor.
+
+Se for necessário retornar a uma versão anterior à remoção da flag de escrita,
+a versão antiga poderá bloquear publicações. Restaure um backup compatível do
+perfil e das credenciais **somente após** verificar que não há outro publicador
+ativo e reconciliar os lançamentos feitos desde o backup. Nunca reative um
+publicador antigo apenas para contornar o bloqueio.

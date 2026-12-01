@@ -72,11 +72,11 @@ final class ManualPublicationTest extends TestCase
         parent::tearDown();
     }
 
-    private function connect(): void
+    private function connect(?string $url=null): void
     {
         $this->post('http://localhost/setup',[
             'profile_id'=>'test-worker','timezone'=>'America/Sao_Paulo',
-            'kimai_url'=>$this->url,'kimai_token'=>$this->token,
+            'kimai_url'=>$url??$this->url,'kimai_token'=>$this->token,
             'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
         ])->assertRedirect()->assertSessionHasNoErrors();
     }
@@ -148,6 +148,40 @@ final class ManualPublicationTest extends TestCase
         self::assertSame(1,Artisan::call('automatic-kimai:verify-writer',[
             '--legacy-cache'=>$this->store->root(),
         ]));
+        self::assertSame(0,$this->state()['post_count']);
+    }
+
+    public function test_endpoint_change_through_setup_invalidates_legacy_handoff(): void
+    {
+        $this->connect();
+        $this->store->write('cutover.json',[
+            'writer'=>'php','supervised_cutover_completed'=>true,
+            'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+            'verified_user_id'=>1,'profile_id'=>'test-worker',
+            'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+        ]);
+        $this->connect($this->url.'/');
+        self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);
+        $this->connect(str_replace('127.0.0.1','localhost',$this->url));
+        self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        self::assertSame(0,$this->state()['post_count']);
+    }
+
+    public function test_endpoint_change_through_snapshot_restore_invalidates_legacy_handoff(): void
+    {
+        $this->connect();
+        $this->store->write('cutover.json',[
+            'writer'=>'php','supervised_cutover_completed'=>true,
+            'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+            'verified_user_id'=>1,'profile_id'=>'test-worker',
+            'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+        ]);
+        $snapshot=\App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true);
+        $snapshot['credentials']['KIMAI_BASE_URL']=str_replace('127.0.0.1','localhost',$this->url);
+        \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);
+        self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
         self::assertSame(0,$this->state()['post_count']);
     }
 }

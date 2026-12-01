@@ -107,11 +107,44 @@ final class LocalStore
         if (array_diff(array_keys($new),$approved)!==[]) {
             throw new RuntimeException('Unknown secret or setting');
         }
+        $lock=null;
+        if (array_key_exists('KIMAI_BASE_URL',$new)) {
+            $lock=fopen($this->path('daily.lock'),'c');
+            if (!$lock)throw new RuntimeException('Cannot lock Kimai connection');
+            chmod($this->path('daily.lock'),0600);
+            if (!flock($lock,LOCK_EX|LOCK_NB)) {
+                fclose($lock);
+                throw new RuntimeException('Another reconciliation is running');
+            }
+        }
+        try {
+            $this->mergeCredentials($new);
+        } finally {
+            if ($lock!==null) {
+                flock($lock,LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
+    private function mergeCredentials(array $new): void
+    {
         $merged=$this->credentials();
+        $previousEndpoint=$merged['KIMAI_BASE_URL']??null;
         foreach ($new as $key=>$value) {
             if ($value===null || $value==='')continue;
             if (!is_scalar($value))throw new RuntimeException('Invalid credential');
             $merged[$key]=(string)$value;
+        }
+        // Invalidate before replacing credentials: a handoff for one server
+        // must never authorize another server with the same numeric user ID.
+        $nextEndpoint=$merged['KIMAI_BASE_URL']??null;
+        if ($nextEndpoint!==null &&
+            rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/') &&
+            PublicationGate::requiresLegacyCutover($this)) {
+            $this->write('cutover.json',[
+                'writer'=>'python','supervised_cutover_completed'=>false,
+            ]);
         }
         $path=$this->path('secrets.enc');
         $tmp=$path.'.'.bin2hex(random_bytes(6)).'.tmp';
