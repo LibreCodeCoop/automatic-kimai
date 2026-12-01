@@ -508,7 +508,7 @@ final class SyncEngine
                                 $reviewEvidenceByDay[$day]=$olderWarning?[]:$olderEvents;
                             }
                         }
-                        $this->store->withTelegramStateLock(function () use (
+                        $finalize=function () use (
                             &$report,$sources,$profile,$clock,$coverage,$calendar,$coverageRemote,
                             $queue,$reviewEvidenceByDay,$allRemote,$remoteDates
                         ) {
@@ -567,7 +567,14 @@ final class SyncEngine
                             }
                             unset($day);
                             $this->store->write('review.json',$report);
-                        });
+                        };
+                        // A disabled optional source must not make the
+                        // independent analysis depend on its state lock.
+                        if (isset($sources['telegram'])) {
+                            $this->store->withTelegramStateLock($finalize);
+                        } else {
+                            $finalize();
+                        }
                     } finally {
                         $queue->close();
                     }

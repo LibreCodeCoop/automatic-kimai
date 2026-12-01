@@ -8,7 +8,7 @@ function fixture(options = {}) {
     let clock = 0, external = { analyze: false, telegram: false }, ready = true, fail = false, hold = false;
     let stubborn = false;
     const labels = [], signals = [];
-    let activitywatch = 'connected';
+    let activitywatch = 'connected', telegramRecovery = 'ok';
     const calls = [], settings = new Map();
     const children = [];
     const monitor = new BackgroundMonitor({
@@ -25,7 +25,7 @@ function fixture(options = {}) {
             children.push(child);
             if (!hold || action === 'status') queueMicrotask(() => {
                 if (action === 'status') child.stdout.write(JSON.stringify({
-                    configured: true, telegram: true, activitywatch: { state: activitywatch },
+                    configured: true, telegram: true, telegramRecovery, activitywatch: { state: activitywatch },
                 }));
                 child.emit('close', fail ? 1 : 0);
             });
@@ -41,7 +41,7 @@ function fixture(options = {}) {
     return { monitor, calls, settings, children, labels, signals, stubborn: value => { stubborn = value; }, advance: minutes => { clock += minutes * 60_000; },
         external: value => { external = value; }, ready: value => { ready = value; },
         fail: value => { fail = value; }, hold: value => { hold = value; },
-        aw: value => { activitywatch = value; } };
+        aw: value => { activitywatch = value; }, recovery: value => { telegramRecovery = value; } };
 }
 
 test('runs only after PHP is ready, at separate intervals, and never writes', async () => {
@@ -183,4 +183,21 @@ test('a still-terminating job cannot be relaunched but unrelated jobs continue',
     assert.equal(f.monitor.children.has('analyze'), true);
     f.monitor.stop();
     assert.equal(f.monitor.children.size, 0);
+});
+
+test('failed Telegram recovery is visible without preventing independent analysis', async () => {
+    const f = fixture();
+    f.recovery('failed');
+    assert.equal(await f.monitor.tick(), false);
+    assert.deepEqual(f.calls, ['status', 'analyze', 'status']);
+    assert.equal(f.monitor.canAnalyze, true);
+    assert.match(f.monitor.label(), /falha na recuperação/);
+    f.monitor.setPaused(true);
+    assert.match(f.monitor.label(), /falha na recuperação/);
+    f.recovery('ok');
+    f.monitor.setPaused(false);
+    // Resuming starts its own asynchronous tick.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.monitor.label(), 'Monitoramento ativo');
+    assert.equal(f.calls.at(-1), 'telegram');
 });

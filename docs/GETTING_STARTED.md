@@ -62,7 +62,21 @@ são removidos na recuperação ou na desconexão.
 
 Antes de retornar a uma versão anterior, encerre a versão atual normalmente.
 Se houve interrupção, abra a versão atual novamente para concluir a
-recuperação antes do rollback. Versões antigas não registram todas as
+recuperação antes do rollback. Se a bandeja ou a tela de fontes informar
+**Telegram: falha na recuperação local**, não prossiga com o rollback.
+O monitoramento tenta recuperar novamente a cada ciclo; a análise de
+outras fontes continua disponível. Para verificar explicitamente antes
+do rollback, encerre os processos concorrentes e execute no runtime e
+diretório de dados da instalação atual:
+
+```sh
+php artisan automatic-kimai:desktop-monitor recover-telegram
+```
+
+Prossiga somente se o comando retornar código zero e
+`TELEGRAM_RECOVERY_OK`. Se falhar, mantenha a versão atual e corrija
+o armazenamento ou a recuperação local antes de retornar à anterior.
+Versões antigas não registram todas as
 transições de consentimento: se uma versão antiga desativar e reativar
 a mesma seleção sem deixar nenhuma alteração observável, a versão nova
 não consegue distinguir essa operação de uma configuração intacta.

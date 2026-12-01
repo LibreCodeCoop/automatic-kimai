@@ -162,7 +162,7 @@ final class OptionalNextcloudSourcesTest extends TestCase
         self::assertSame([],$anchors->invoke($engine,$profile,$disabled));
     }
 
-    public function test_telegram_network_is_decoupled_from_kimai_analysis_cycle(): void
+    private function seedTelegramContext(): array
     {
         $profile=new Profile([
             'profile_id'=>'worker','timezone'=>'America/Sao_Paulo',
@@ -197,6 +197,12 @@ final class OptionalNextcloudSourcesTest extends TestCase
                 ]],
             ]],
         ]);
+        return [$profile,$at];
+    }
+
+    public function test_telegram_network_is_decoupled_from_kimai_analysis_cycle(): void
+    {
+        [$profile,$at]=$this->seedTelegramContext();
         $requests=0;
         $http=new HttpTransport(static function()use(&$requests){
             $requests++;
@@ -209,12 +215,6 @@ final class OptionalNextcloudSourcesTest extends TestCase
         self::assertSame(0,$requests);
         self::assertSame('ok',$states['telegram']['status']);
         self::assertCount(1,$anchors->invoke($engine,$profile,$states,null,$at));
-        // A consent change after the initial status read must prevent use
-        // of the previously validated history in the final local analysis.
-        $this->local->setSources(['telegram'=>false]);
-        self::assertSame([],$anchors->invoke($engine,$profile,$states,null,$at));
-        $this->local->setSources(['telegram'=>true]);
-        self::assertSame([],$anchors->invoke($engine,$profile,$states,null,$at));
         $stale=$external->invoke($engine,$profile,[],$at->modify('+3 hours'));
         self::assertSame('needs_collection',$stale['telegram']['status']);
         self::assertSame([],$anchors->invoke($engine,$profile,$stale));
@@ -225,11 +225,76 @@ final class OptionalNextcloudSourcesTest extends TestCase
         $changed=$external->invoke($engine,$different,[],$at);
         self::assertSame('needs_collection',$changed['telegram']['status']);
         self::assertSame([],$anchors->invoke($engine,$different,$changed));
+        // Neither check relies on a previously cleared cache.
+        self::assertSame('ok',$external->invoke($engine,$profile,[],$at)['telegram']['status']);
+        self::assertSame(0,$requests);
+    }
+
+    public function test_telegram_corrupt_history_is_rejected_with_a_fresh_cursor(): void
+    {
+        [$profile,$at]=$this->seedTelegramContext();
+        $engine=new SyncEngine($this->local);
+        $external=new ReflectionMethod(SyncEngine::class,'external');
+        $anchors=new ReflectionMethod(SyncEngine::class,'actionAnchors');
+        $states=$external->invoke($engine,$profile,[],$at);
+        self::assertSame('ok',$states['telegram']['status']);
+        self::assertCount(1,$anchors->invoke($engine,$profile,$states,null,$at));
         file_put_contents($this->local->root().'/telegram_scoped_history.json','{broken json');
         chmod($this->local->root().'/telegram_scoped_history.json',0600);
         $corrupt=$external->invoke($engine,$profile,[],$at);
         self::assertSame('needs_collection',$corrupt['telegram']['status']);
         self::assertSame([],$anchors->invoke($engine,$profile,$corrupt));
+    }
+
+    public function test_telegram_revocation_invalidates_prevalidated_context(): void
+    {
+        [$profile,$at]=$this->seedTelegramContext();
+        $engine=new SyncEngine($this->local);
+        $external=new ReflectionMethod(SyncEngine::class,'external');
+        $anchors=new ReflectionMethod(SyncEngine::class,'actionAnchors');
+        $states=$external->invoke($engine,$profile,[],$at);
+        self::assertSame('ok',$states['telegram']['status']);
+        self::assertCount(1,$anchors->invoke($engine,$profile,$states,null,$at));
+        // A consent change after the initial status read must prevent use
+        // of the previously validated history in the final local analysis.
+        $this->local->setSources(['telegram'=>false]);
+        self::assertSame([],$anchors->invoke($engine,$profile,$states,null,$at));
+        $this->local->setSources(['telegram'=>true]);
+        self::assertSame([],$anchors->invoke($engine,$profile,$states,null,$at));
+    }
+
+    public function test_disabled_telegram_state_lock_does_not_block_analysis(): void
+    {
+        $profile=new Profile([
+            'profile_id'=>'worker','timezone'=>'America/Sao_Paulo',
+            'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
+        ]);
+        $this->local->saveProfile($profile);
+        $this->local->setSources(['telegram'=>false]);
+        $this->local->saveCredentials([
+            'KIMAI_BASE_URL'=>'https://kimai.example.org','KIMAI_API_TOKEN'=>'fixture-token',
+        ]);
+        $watcher=new \App\AutomaticKimai\ActivityWatchClient('http://127.0.0.1:5600',static fn()=>[]);
+        $api=new \App\AutomaticKimai\KimaiClient('https://kimai.example.org','fixture-token',
+            static function ($method,$path) {
+                self::assertSame('GET',$method);
+                return ['status'=>200,'body'=>match($path) {
+                    '/users/me'=>['id'=>1,'timezone'=>'America/Sao_Paulo'],
+                    '/customers'=>[['id'=>2,'name'=>'Fixture','visible'=>true]],
+                    '/projects'=>[['id'=>41,'customer'=>2,'visible'=>true]],
+                    '/activities'=>[['id'=>25,'project'=>41,'visible'=>true]],
+                    '/timesheets'=>[],
+                    default=>throw new \RuntimeException('Unexpected GET'),
+                }];
+            });
+        $other=new LocalStore($this->local->root());
+        $other->withTelegramStateLock(function () use ($watcher,$api) {
+            $engine=new SyncEngine($this->local,$watcher,null,$api);
+            $status=$engine->run(false,false,new DateTimeImmutable('2026-11-15T13:00:00-03:00'));
+            self::assertSame('success',$status['result']);
+            self::assertFileExists($this->local->root().'/review.json');
+            self::assertArrayNotHasKey('telegram',$this->local->report()['sources']);
+        });
     }
 
     public function test_unattended_cycle_does_not_publish_stale_telegram_context_after_revocation(): void

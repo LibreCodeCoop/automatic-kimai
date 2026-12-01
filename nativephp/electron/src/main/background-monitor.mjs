@@ -157,7 +157,9 @@ export class BackgroundMonitor {
                     }
                 }
             }
+            if (this.status.telegramRecovery === 'failed') success = false;
             if (!this.stopped && !this.paused && this.status.telegram &&
+                this.status.telegramRecovery !== 'failed' &&
                 this.now() - this.last.telegram >= 5 * 60_000) {
                 await this.refreshOwnership();
                 if (!this.stopped && !this.paused && !this.externalJobs.telegram) {
@@ -180,6 +182,7 @@ export class BackgroundMonitor {
         }
     }
     label() {
+        if (this.status.telegramRecovery === 'failed') return 'Telegram: falha na recuperação local';
         if (this.problem) return 'Verificar monitoramento';
         if (!this.status.configured) return 'Configure a conta Kimai';
         if (this.external) return 'Monitoramento gerenciado por serviços externos';

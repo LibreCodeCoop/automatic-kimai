@@ -13,18 +13,27 @@ use Throwable;
 /** A bounded, read-only desktop monitoring entry point. No publication here. */
 final class AutomaticKimaiDesktopMonitor extends Command
 {
-    protected $signature='automatic-kimai:desktop-monitor {action : status, analyze or telegram}';
+    protected $signature='automatic-kimai:desktop-monitor {action : status, analyze, telegram or recover-telegram}';
     protected $description='Inspect collectors or refresh consented desktop activity';
 
     public function handle(LocalStore $store): int
     {
         $action=$this->argument('action');
         try {
+            // Explicit preflight for an operator preparing a downgrade.
+            // A failed recovery is a non-zero exit, not a green status.
+            if ($action==='recover-telegram') {
+                TelegramScanState::read($store);
+                $this->line('TELEGRAM_RECOVERY_OK');
+                return self::SUCCESS;
+            }
             $configured=$store->profile()!==null;
             if ($action==='status') {
-                // Reconcile rollback-era metadata even when Telegram is
-                // disabled, without letting an optional source break status.
-                try {TelegramScanState::read($store);} catch (Throwable) {}
+                // Recover even when Telegram is disabled. Expose a degraded
+                // optional source without preventing ActivityWatch analysis.
+                $recovery='ok';
+                try {TelegramScanState::read($store);}
+                catch (Throwable) {$recovery='failed';}
                 $status=$store->status();
                 $this->line(json_encode([
                     'configured'=>$configured,
@@ -32,6 +41,7 @@ final class AutomaticKimaiDesktopMonitor extends Command
                     'lastAnalysis'=>$status['last_successful_utc']??null,
                     'analysisResult'=>$status['result']??'never_ran',
                     'telegram'=>$store->sources()['telegram'],
+                    'telegramRecovery'=>$recovery,
                 ],JSON_THROW_ON_ERROR));
                 return self::SUCCESS;
             }

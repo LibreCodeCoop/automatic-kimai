@@ -139,6 +139,31 @@ class AutomaticKimaiUiTest extends TestCase
             'automatic-kimai:desktop-monitor',['action'=>'invalid']));
     }
 
+    public function test_desktop_status_exposes_failed_telegram_recovery_and_preflight_blocks_rollback(): void
+    {
+        $store=$this->app->make(\App\AutomaticKimai\LocalStore::class);
+        $other=new \App\AutomaticKimai\LocalStore($store->root());
+        // The separate store instance owns the state lock, so the monitor
+        // cannot claim recovery succeeded, even with Telegram disabled.
+        $other->withTelegramStateLock(function () {
+            self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+                'automatic-kimai:desktop-monitor',['action'=>'status']));
+            $status=json_decode(\Illuminate\Support\Facades\Artisan::output(),true,512,JSON_THROW_ON_ERROR);
+            self::assertFalse($status['telegram']);
+            self::assertSame('failed',$status['telegramRecovery']);
+            self::assertSame(1,\Illuminate\Support\Facades\Artisan::call(
+                'automatic-kimai:desktop-monitor',['action'=>'recover-telegram']));
+            self::assertStringNotContainsString('TELEGRAM_RECOVERY_OK',\Illuminate\Support\Facades\Artisan::output());
+        });
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'recover-telegram']));
+        self::assertStringContainsString('TELEGRAM_RECOVERY_OK',\Illuminate\Support\Facades\Artisan::output());
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'status']));
+        $status=json_decode(\Illuminate\Support\Facades\Artisan::output(),true,512,JSON_THROW_ON_ERROR);
+        self::assertSame('ok',$status['telegramRecovery']);
+    }
+
     public function test_automatic_publication_is_not_exposed_as_http_action(): void
     {
         $this->post('http://localhost/publish')->assertNotFound();

@@ -234,7 +234,8 @@ function refreshTray() {
     const last = date && !Number.isNaN(date.getTime()) ?
         date.toLocaleString('pt-BR') : 'ainda não realizada';
     const label = monitor.label();
-    const tone = monitor.paused ? 'paused' : monitor.external ? 'external' :
+    const tone = status.telegramRecovery === 'failed' || monitor.problem ? 'warning' :
+        monitor.paused ? 'paused' : monitor.external ? 'external' :
         label.startsWith('Monitoramento ativo') ? 'active' : 'warning';
     tray.setImage(statusIcon(tone));
     tray.setToolTip('Automatic Kimai — ' + label);
