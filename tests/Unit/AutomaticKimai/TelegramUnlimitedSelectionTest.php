@@ -211,6 +211,69 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         self::assertSame([],$this->store->read('telegram_scan_cursor.json'));
     }
 
+    public function test_label_only_scan_cannot_commit_after_disconnect_and_reconnect_with_same_labels(): void
+    {
+        $profile=new Profile(array_replace($this->store->profile()->toArray(),[
+            'work_messenger_dialog_ids'=>[],'work_messenger_group_titles'=>[],
+            'work_messenger_labels'=>['Equipe'],
+        ]));
+        $this->store->saveProfile($profile);
+        $client=new class($this->store,$profile) {
+            public function __construct(private LocalStore $store,private Profile $profile) {}
+            public function dialogs(): array {return [['id'=>-100123,'title'=>'Equipe','peer'=>-100123]];}
+            public function history(int $peer,int $limit): array
+            {
+                (new \App\AutomaticKimai\TelegramWebLogin($this->store))->disconnect(new class {
+                    public function logout(): void {}
+                });
+                // Re-enable the same labels on another session.
+                $this->store->saveProfile($this->profile);
+                $this->store->setSources(['telegram'=>true]);
+                return [['id'=>123,'date'=>1794750000,'out'=>true]];
+            }
+        };
+        try {
+            (new TelegramCollector($this->store))->scan($client,new DateTimeImmutable('2026-11-15T16:00:00+00:00'));
+            self::fail('Previous session committed metadata');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('selection changed',$e->getMessage());
+            self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+            self::assertNotNull(TelegramScanState::generation($this->store));
+        }
+    }
+
+    public function test_rollback_changes_and_disconnect_do_not_resurrect_combined_snapshot(): void
+    {
+        $this->store->write('telegram_scoped_history.json',['old'=>1]);
+        $this->store->write('telegram_read_progress.json',['old'=>2]);
+        $this->store->write('telegram_scan_cursor.json',['old'=>3]);
+        TelegramScanState::commit($this->store,['combined'=>1],['combined'=>2],['combined'=>3]);
+        // Older application writes its three independent legacy files.
+        $this->store->write('telegram_scoped_history.json',['rollback'=>1]);
+        $this->store->write('telegram_read_progress.json',['rollback'=>2]);
+        $this->store->write('telegram_scan_cursor.json',['rollback'=>3]);
+        self::assertSame([
+            'history'=>['rollback'=>1],'progress'=>['rollback'=>2],'cursor'=>['rollback'=>3],
+        ],TelegramScanState::read($this->store));
+        TelegramScanState::commit($this->store,['latest'=>1],['latest'=>2],['latest'=>3]);
+        $this->store->write('telegram_scoped_history.json',[]);
+        $this->store->write('telegram_read_progress.json',[]);
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+    }
+
+    public function test_rollback_disconnect_detected_even_when_old_history_was_empty(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'combined account'],[],[]);
+        // The old application sees no usable history, but its logout still
+        // replaces the marker-bearing legacy files with empty arrays.
+        $this->store->setSources(['telegram'=>false]);
+        foreach (['telegram_scoped_history.json','telegram_read_progress.json','telegram_scan_cursor.json'] as $file) {
+            $this->store->write($file,[]);
+        }
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+        self::assertStringNotContainsString('combined account',file_get_contents($this->dir.'/'.TelegramScanState::FILE));
+    }
+
     public function test_opt_out_stops_all_collection_without_network_access(): void
     {
         $client=$this->fake();

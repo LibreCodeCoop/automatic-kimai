@@ -50,8 +50,11 @@ no gerenciador do sistema se necessário. O coletor de metadados de áudio PipeW
 A coleta do Telegram grava histórico, progresso e cursor juntos em um único
 snapshot local. Os arquivos anteriores são lidos ao atualizar; não são
 atualizados em paralelo. Ao retornar a uma versão anterior, o contexto
-local do Telegram poderá precisar ser coletado novamente. Desconectar a
-conta limpa ambos os formatos.
+local do Telegram poderá precisar ser coletado novamente. Ao atualizar
+novamente, alterações ou limpeza feitas nos arquivos antigos invalidam
+a cópia combinada anterior. Desconectar a conta limpa ambos os formatos
+e invalida coletas iniciadas antes da desconexão. Não execute versões
+diferentes simultaneamente no mesmo diretório de dados.
 
 
 ## Conectar sua conta Kimai

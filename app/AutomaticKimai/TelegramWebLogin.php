@@ -213,7 +213,7 @@ final class TelegramWebLogin
      */
     public function disconnect(?object $client=null): array
     {
-        $this->store->setSources(['telegram'=>false]);
+        TelegramScanState::clear($this->store,true);
         $worker=$this->readWorkerState();
         if ($client===null && $worker!==null && self::activeWorker($worker)) {
             throw new RuntimeException('Há uma autenticação Telegram em andamento');
@@ -246,7 +246,6 @@ final class TelegramWebLogin
             $settings['work_messenger_recommendations_reviewed']=false;
             $this->store->saveProfile(new Profile($settings));
         }
-        TelegramScanState::clear($this->store);
         return ['status'=>'disconnected','enabled'=>false];
     }
 

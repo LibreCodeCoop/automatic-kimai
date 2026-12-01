@@ -6,6 +6,7 @@ namespace App\Console\Commands;
 use App\AutomaticKimai\ActivityWatchClient;
 use App\AutomaticKimai\LocalStore;
 use App\AutomaticKimai\SyncEngine;
+use App\AutomaticKimai\TelegramScanState;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -21,6 +22,9 @@ final class AutomaticKimaiDesktopMonitor extends Command
         try {
             $configured=$store->profile()!==null;
             if ($action==='status') {
+                // Reconcile rollback-era metadata even when Telegram is
+                // disabled, without letting an optional source break status.
+                try {TelegramScanState::read($store);} catch (Throwable) {}
                 $status=$store->status();
                 $this->line(json_encode([
                     'configured'=>$configured,

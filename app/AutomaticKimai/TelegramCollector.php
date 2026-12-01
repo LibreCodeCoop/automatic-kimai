@@ -37,6 +37,7 @@ final class TelegramCollector
 
     private function scanLocked(?object $client,?DateTimeImmutable $now): array
     {
+        $generation=TelegramScanState::generation($this->store);
         $profile=$this->store->profile();
         if (!$profile)throw new RuntimeException('Configure individual Kimai profile first');
         if (!$this->store->sources()['telegram']) {
@@ -116,13 +117,14 @@ final class TelegramCollector
             // A killed process leaves either the previous complete snapshot
             // or the next complete one. All three records advance together.
             TelegramScanState::commit($this->store,$snapshot,$progress,$nextState??[],
-                function () use ($profile,$ids,$labels,$account) {
+                function () use ($profile,$ids,$labels,$account,$generation) {
                     // A person may revoke Telegram consent or remove a group while
                     // a slow MTProto batch is in flight. Recheck the exact allowlist
                     // BEFORE writing any of the returned metadata to disk.
                     $currentProfile=$this->store->profile();
                     $currentSources=$this->store->sources();
-                    if (!$currentSources['telegram']||$currentProfile===null||
+                    if (TelegramScanState::generation($this->store)!==$generation||
+                        !$currentSources['telegram']||$currentProfile===null||
                         $currentProfile->get('profile_id')!==$profile->get('profile_id')||
                         $currentProfile->get('work_messenger_dialog_ids')!==$ids||
                         $currentProfile->get('work_messenger_labels')!==$labels||
