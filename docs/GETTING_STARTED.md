@@ -58,8 +58,7 @@ para ver três situações distintas:
   uma aprovação que tenha perdido validade pode exigir tratamento específico.
 
 Uma fila de revisão vazia não garante que toda a jornada foi registrada.
-Para trabalho comprovado fora do computador, utilize **Informar horas**, com data, horários reais e descrição. Se houver pausa, abra **Informar pausa (opcional)** para descontá-la. A publicação em servidor
-depende da política autorizada para a instalação.
+Para trabalho comprovado fora do computador, utilize **Informar horas**, com data, horários reais e descrição. Se houver pausa, abra **Informar pausa (opcional)** para descontá-la. Após validar a conexão com o Kimai, o lançamento manual confirmado pode ser publicado sem habilitar a publicação automática. Uma migração de um publicador legado ainda precisa ser reconciliada antes de publicar.
 
 ## Problemas comuns
 
@@ -69,7 +68,7 @@ depende da política autorizada para a instalação.
 | Nenhum dado do computador | Serviço ActivityWatch e consentimento da fonte |
 | Telegram não coleta | Conta conectada, grupos selecionados e ativação explícita |
 | Período grande ou incerto | AFK, pausas, lacunas e fontes de contexto incompletas |
-| Horas ainda não publicadas | O publicador pode estar em modo somente leitura |
+| Horas automáticas ainda não publicadas | A publicação automática exige autorização explícita |
 | Resultado remoto incerto | Consulte o Kimai; não tente repetir POST/PATCH manualmente |
 
 Veja [Homologação](HOMOLOGATION.md) e [Checklist de release](RELEASE_CHECKLIST.md)

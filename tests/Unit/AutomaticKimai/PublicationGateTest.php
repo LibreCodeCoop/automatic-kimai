@@ -50,24 +50,40 @@ final class PublicationGateTest extends TestCase
         ];
     }
 
-    public function test_default_is_read_only_even_with_automatic_opt_in(): void
+    public function test_fresh_profile_can_publish_confirmed_manual_hours_without_cutover(): void
     {
-        $creds=['KIMAI_WRITE_ENABLED'=>'true','KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'];
-        $this->expectException(RuntimeException::class);
-        PublicationGate::assertReady($this->store,$this->profile(),$creds,1);
+        PublicationGate::assertManualReady($this->store,$this->profile(false),1);
+        self::assertFileDoesNotExist($this->store->root().'/cutover.json');
+        self::assertFileDoesNotExist($this->store->ledgerFile());
+    }
+
+    public function test_fresh_profile_can_publish_automatically_only_with_explicit_consent(): void
+    {
+        PublicationGate::assertReady($this->store,$this->profile(),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'],1);
+        foreach ([
+            [$this->profile(false),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true']],
+            [$this->profile(),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'false']],
+            [$this->profile(),[]],
+        ] as [$profile,$creds]) {
+            try {
+                PublicationGate::assertReady($this->store,$profile,$creds,1);
+                self::fail('Missing opt-in accepted');
+            } catch(RuntimeException $e) {
+                self::assertSame('Automatic worklog publication is not opted in',$e->getMessage());
+            }
+        }
     }
 
     public function test_explicit_verified_handoff_allows_selected_worker_only(): void
     {
         $this->store->write('cutover.json',$this->gate());
-        $creds=['KIMAI_WRITE_ENABLED'=>'true','KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'];
-        PublicationGate::assertReady($this->store,$this->profile(),$creds,1);
-        self::assertTrue(true);
+        PublicationGate::assertReady($this->store,$this->profile(),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'],1);
+        PublicationGate::assertManualReady($this->store,$this->profile(false),1);
+        self::assertTrue(PublicationGate::requiresLegacyCutover($this->store));
     }
 
     public function test_incomplete_handoff_or_wrong_identity_fails_closed(): void
     {
-        $creds=['KIMAI_WRITE_ENABLED'=>'true','KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'];
         $badStates=[
             ['legacy_publisher_stopped'=>false],
             ['history_caught_up'=>false],
@@ -79,29 +95,39 @@ final class PublicationGateTest extends TestCase
         foreach($badStates as $mutation) {
             $this->store->write('cutover.json',array_replace($this->gate(),$mutation));
             try {
-                PublicationGate::assertReady($this->store,$this->profile(),$creds,1);
+                PublicationGate::assertManualReady($this->store,$this->profile(false),1);
                 self::fail('Unsafe handoff accepted');
-            } catch(RuntimeException) {
-                self::assertTrue(true);
-            }
-        }
-        $this->store->write('cutover.json',$this->gate());
-        foreach([['KIMAI_WRITE_ENABLED'=>'false','KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'],
-                 ['KIMAI_WRITE_ENABLED'=>'true','KIMAI_AUTO_PREVIEW_OPT_IN'=>'false']] as $flags) {
-            try {
-                PublicationGate::assertReady($this->store,$this->profile(),$flags,1);
-                self::fail('Missing opt-in accepted');
-            } catch(RuntimeException) {
-                self::assertTrue(true);
+            } catch(RuntimeException $e) {
+                self::assertStringContainsString('migração',$e->getMessage());
             }
         }
     }
 
-    public function test_manual_confirmation_is_separate_from_auto_writer_consent(): void
+    public function test_explicit_legacy_import_stays_locked_until_verified(): void
     {
-        $this->store->write('cutover.json',$this->gate());
-        PublicationGate::assertManualReady($this->store,$this->profile(false),
-            ['KIMAI_WRITE_ENABLED'=>'true'],1);
-        self::assertTrue(true);
+        PublicationGate::beginLegacyMigration($this->store);
+        self::assertTrue(PublicationGate::requiresLegacyCutover($this->store));
+        $this->expectException(RuntimeException::class);
+        PublicationGate::assertManualReady($this->store,$this->profile(false),1);
+    }
+
+    public function test_older_import_without_cutover_file_stays_locked(): void
+    {
+        $ledger=new \App\AutomaticKimai\Ledger($this->store->ledgerFile(),1,'worker');
+        $ledger->close();
+        self::assertFalse(PublicationGate::requiresLegacyCutover($this->store));
+        $db=new \PDO('sqlite:'.$this->store->ledgerFile());
+        $db->exec('CREATE TABLE legacy_publications (id TEXT)');
+        $db=null;
+        self::assertTrue(PublicationGate::requiresLegacyCutover($this->store));
+        self::assertFileDoesNotExist($this->store->root().'/cutover.json');
+        $this->expectException(RuntimeException::class);
+        PublicationGate::assertReady($this->store,$this->profile(),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'],1);
+    }
+
+    public function test_operator_handoff_check_never_accepts_missing_cutover(): void
+    {
+        $this->expectException(RuntimeException::class);
+        PublicationGate::assertLegacyCutoverReady($this->store,$this->profile(),1);
     }
 }

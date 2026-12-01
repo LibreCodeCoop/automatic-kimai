@@ -7,13 +7,13 @@ use App\AutomaticKimai\SyncEngine;
 use Illuminate\Console\Command;
 use Throwable;
 
-/** One bounded PHP cycle; --apply requires an independently verified writer cutover. */
+/** One bounded PHP cycle; --apply requires explicit automatic publication consent. */
 final class AutomaticKimaiSync extends Command
 {
     protected $signature='automatic-kimai:sync
         {--capture-only : Only refresh sanitized local ActivityWatch evidence}
         {--status : Return the last private status without a network request}
-        {--apply : Publish eligible worked-time records after verified cutover}';
+        {--apply : Publish eligible worked-time records with explicit consent}';
 
     protected $description='Run a bounded Automatic Kimai cycle; default is read-only';
 

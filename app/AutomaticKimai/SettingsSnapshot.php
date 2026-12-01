@@ -161,7 +161,7 @@ final class SettingsSnapshot
         }
         $updates=$sources;
         if ($credentials!==[])$store->saveCredentials(array_replace($credentials,[
-            'KIMAI_WRITE_ENABLED'=>'false','KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
+            'KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
             'KIMAI_MANUAL_PREVIEW_ENABLED'=>'false',
         ]));
         if ($profile!==null)$store->saveProfile($profile);

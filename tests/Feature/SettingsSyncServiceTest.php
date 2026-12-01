@@ -97,7 +97,7 @@ final class SettingsSyncServiceTest extends TestCase
             'GITHUB_TOKEN'=>'github-test-token',
             'TELEGRAM_API_ID'=>'12345',
             'TELEGRAM_API_HASH'=>str_repeat('a',32),
-            'KIMAI_WRITE_ENABLED'=>'true',
+            'KIMAI_AUTO_PREVIEW_OPT_IN'=>'true',
         ]);
         $originalNcPass=$a->credentials()['NEXTCLOUD_APP_PASSWORD'];
         $originalB=$this->store();
@@ -114,7 +114,8 @@ final class SettingsSyncServiceTest extends TestCase
         self::assertSame('github-test-token',$restored['GITHUB_TOKEN']);
         self::assertSame($otherNcPass,$restored['NEXTCLOUD_APP_PASSWORD']);
         self::assertSame($originalNcPass,$a->credentials()['NEXTCLOUD_APP_PASSWORD']);
-        self::assertSame('false',$restored['KIMAI_WRITE_ENABLED']);
+        self::assertSame('false',$restored['KIMAI_AUTO_PREVIEW_OPT_IN']);
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$restored);
         self::assertSame('review_only',$originalB->profile()->get('sync_mode'));
         self::assertFalse($originalB->sources()['telegram']);
         self::assertTrue($originalB->sources()['telegram_setup']);

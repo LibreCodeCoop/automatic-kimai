@@ -11,6 +11,7 @@ declare(strict_types=1);
 use App\AutomaticKimai\KimaiClient;
 use App\AutomaticKimai\LocalStore;
 use App\AutomaticKimai\Profile;
+use App\AutomaticKimai\PublicationGate;
 
 require dirname(__DIR__).'/vendor/autoload.php';
 $app=require dirname(__DIR__).'/bootstrap/app.php';
@@ -57,10 +58,10 @@ try {
     if ($store->profile()!==null) {
         throw new RuntimeException('Shadow profile already exists; refusing overwrite');
     }
+    PublicationGate::beginLegacyMigration($store);
     $store->saveCredentials([
         'KIMAI_BASE_URL'=>$credentials['KIMAI_BASE_URL'],
         'KIMAI_API_TOKEN'=>$credentials['KIMAI_API_TOKEN'],
-        'KIMAI_WRITE_ENABLED'=>'false',
         'KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
         'KIMAI_MANUAL_PREVIEW_ENABLED'=>'false',
     ]);

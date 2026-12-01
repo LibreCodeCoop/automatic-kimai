@@ -297,8 +297,7 @@ final class SyncEngine
                 return $status;
             }
             $creds=$this->store->credentials();
-            // Even explicit --apply cannot write without the supervised
-            // production handoff, bound to this account and an imported ledger.
+            // Explicit --apply still requires profile-level automatic consent.
             if ($apply && !$profile->allowsAutomaticPublication()) {
                 throw new RuntimeException('Automatic preview is not enabled for this profile');
             }
@@ -313,7 +312,6 @@ final class SyncEngine
                 throw new RuntimeException('Kimai profile or timezone does not match');
             }
             if ($apply) {
-                PublicationGate::assertReady($this->store,$profile,$creds,$userId);
                 if ($sourceOpts['nextcloud_calendar'] &&
                     ($sources['nextcloud_calendar']['status']??null)!=='ok') {
                     throw new RuntimeException('Calendar unavailable; automatic write blocked');
@@ -335,6 +333,7 @@ final class SyncEngine
                 throw new RuntimeException('Another reconciliation is running');
             }
             try {
+                if ($apply)PublicationGate::assertReady($this->store,$profile,$creds,$userId);
                 $ledger=new Ledger($this->store->ledgerFile(),$userId,$profile->get('profile_id'));
                 try {
                     $engine=new Reconciler();

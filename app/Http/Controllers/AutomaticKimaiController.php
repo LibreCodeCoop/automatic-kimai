@@ -205,11 +205,10 @@ final class AutomaticKimaiController extends Controller
             $this->store->saveCredentials([
                 'KIMAI_BASE_URL'=>$data['kimai_url'],
                 'KIMAI_API_TOKEN'=>$token,
-                'KIMAI_WRITE_ENABLED'=>'false',
                 'KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
             ]);
             $this->store->saveProfile($profile);
-            return back()->with('ok','Kimai connection and profile verified. The application remains read-only.');
+            return back()->with('ok','Conexão e perfil Kimai verificados. Você pode informar horas manualmente; a publicação automática continua desativada.');
         } catch(Throwable $e) {
             return back()->withErrors(['setup'=>$e->getMessage()]);
         }
@@ -337,10 +336,6 @@ final class AutomaticKimaiController extends Controller
             ],new DateTimeImmutable('now',$profile->zone));
             $creds=$this->store->credentials();
             $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
-            $user=$api->me()['id']??null;
-            if (!is_int($user)||$user<1)throw new RuntimeException('Kimai account unavailable');
-            \App\AutomaticKimai\PublicationGate::assertManualReady(
-                $this->store,$profile,$creds,$user);
             $created=[];$manual=new ManualTime();
             foreach ($sections as [$start,$end]) {
                 // Each subinterval is independently idempotent. If a later
@@ -406,10 +401,6 @@ final class AutomaticKimaiController extends Controller
         $creds=$this->store->credentials();
         try {
             $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
-            $user=$api->me()['id']??null;
-            if (!is_int($user)||$user<1)throw new RuntimeException('Kimai account unavailable');
-            \App\AutomaticKimai\PublicationGate::assertManualReady(
-                $this->store,$profile,$creds,$user);
             $now=new DateTimeImmutable('now',$profile->zone);
             $segments=[[$data['start'],$data['end']]];
             if (!empty($data['pause_start']) && !empty($data['pause_end'])) {

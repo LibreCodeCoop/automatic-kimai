@@ -90,6 +90,8 @@ final class LocalStore
             $data=json_decode(Crypt::decryptString($encoded),true,512,JSON_THROW_ON_ERROR);
         } catch (\Throwable) {throw new RuntimeException('Cannot decrypt local credentials with this app key');}
         if (!is_array($data))throw new RuntimeException('Invalid decrypted credentials');
+        // Ignore the obsolete Python-to-PHP writer flag in existing encrypted stores.
+        unset($data['KIMAI_WRITE_ENABLED']);
         return $data;
     }
 
@@ -99,7 +101,7 @@ final class LocalStore
             'KIMAI_BASE_URL','KIMAI_API_TOKEN','NEXTCLOUD_URL',
             'NEXTCLOUD_USERNAME','NEXTCLOUD_LOGIN_NAME','NEXTCLOUD_APP_PASSWORD',
             'GITHUB_TOKEN','TELEGRAM_API_ID','TELEGRAM_API_HASH',
-            'TELEGRAM_SESSION','KIMAI_WRITE_ENABLED','KIMAI_AUTO_PREVIEW_OPT_IN',
+            'TELEGRAM_SESSION','KIMAI_AUTO_PREVIEW_OPT_IN',
             'KIMAI_MANUAL_PREVIEW_ENABLED',
         ];
         if (array_diff(array_keys($new),$approved)!==[]) {

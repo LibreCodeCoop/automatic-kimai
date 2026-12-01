@@ -97,6 +97,7 @@ final class LegacyHistoryImporter
                 'confirmed_rounded','superseded'
             ],true));
 
+        PublicationGate::beginLegacyMigration(new LocalStore($target));
         $ledger=new Ledger($target.'/ledger.sqlite3',$userId,$profileId);
         $ledger->close();
         $queue=new ReviewQueue($target.'/review_queue.sqlite3');

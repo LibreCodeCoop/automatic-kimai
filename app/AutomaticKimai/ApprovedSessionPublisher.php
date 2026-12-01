@@ -21,7 +21,7 @@ final class ApprovedSessionPublisher
     ) {}
 
     /**
-     * $apply must only be true behind the CLI's explicit cutover gate.
+     * $apply must only be true after an explicit approved-publication request.
      * A dry run performs GET validation but does not reserve an intent.
      */
     public function run(bool $apply=false): array
@@ -29,6 +29,8 @@ final class ApprovedSessionPublisher
         $lock=$this->lock();
         try {
             $user=$this->identity();
+            if ($apply)PublicationGate::assertManualReady(
+                new LocalStore(dirname($this->ledgerFile)),$this->profile,$user);
             $queue=new ReviewQueue($this->queueFile);
             $ledger=new Ledger($this->ledgerFile,$user,$this->profile->get('profile_id'));
             try {

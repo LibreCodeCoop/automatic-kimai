@@ -97,7 +97,7 @@ final class ManualTime
 
     /**
      * Performs one human-confirmed Kimai preview with serialized ledger.
-     * No manual write happens unless settings explicitly enable manual posting.
+     * No manual write happens without confirmation and caller authorization.
      */
     public function submit(Profile $profile,KimaiClient $api,string $ledgerFile,
                            bool $manualEnabled,string $day,string $start,string $end,
@@ -127,6 +127,7 @@ final class ManualTime
             throw new RuntimeException('Another synchronization is running');
         }
         try {
+            PublicationGate::assertManualReady(new LocalStore(dirname($ledgerFile)),$profile,$user);
             $ledger=new Ledger($ledgerFile,$user,$profile->get('profile_id'));
             try {
                 $pending=$ledger->pending();
