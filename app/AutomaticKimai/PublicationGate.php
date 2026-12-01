@@ -27,7 +27,7 @@ final class PublicationGate
         if (self::requiresLegacyCutover($store)) {
             self::assertLegacyCutoverReady($store,$profile,$userId);
         } elseif (!self::hasNativeOrigin($store)) {
-            throw new RuntimeException('Confirme a origem desta instalação em Informar horas antes de publicar. Se utilizava o publicador Python, conclua a migração.');
+            throw new RuntimeException('A origem desta instalação antiga precisa ser verificada pelo responsável pela implantação antes de publicar.');
         }
     }
 
@@ -35,7 +35,7 @@ final class PublicationGate
     {
         $origin=$store->read('installation-origin.json');
         return ($origin['origin']??null)==='native' &&
-            in_array($origin['basis']??null,['fresh_setup','operator_confirmation'],true);
+            in_array($origin['basis']??null,['fresh_setup','operator_verified_upgrade'],true);
     }
 
     public static function needsNativeConfirmation(LocalStore $store): bool
@@ -52,7 +52,7 @@ final class PublicationGate
             }
             if (!self::hasNativeOrigin($store)) {
                 $store->write('installation-origin.json',[
-                    'origin'=>'native','basis'=>'operator_confirmation',
+                    'origin'=>'native','basis'=>'operator_verified_upgrade',
                 ]);
             }
         });
@@ -69,12 +69,16 @@ final class PublicationGate
         $ledger=$store->ledgerFile();
         if (!file_exists($ledger))return false;
         if (!is_file($ledger))throw new RuntimeException('Invalid ledger file');
-        $db=new PDO('sqlite:'.$ledger,null,null,[
-            PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
-            Sqlite::ATTR_OPEN_FLAGS=>Sqlite::OPEN_READONLY,
-            PDO::ATTR_TIMEOUT=>20,
-        ]);
-        return $db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_publications'")->fetchColumn()!==false;
+        try {
+            $db=new PDO('sqlite:'.$ledger,null,null,[
+                PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
+                Sqlite::ATTR_OPEN_FLAGS=>Sqlite::OPEN_READONLY,
+                PDO::ATTR_TIMEOUT=>2,
+            ]);
+            return $db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_publications'")->fetchColumn()!==false;
+        } catch (\PDOException) {
+            throw new RuntimeException('Não foi possível verificar o histórico local de migração.');
+        }
     }
 
     /** Called only by explicit legacy import workflows, before modifying state. */
@@ -90,7 +94,9 @@ final class PublicationGate
     public static function assertLegacyCutoverReady(LocalStore $store,Profile $profile,int $userId): void
     {
         $state=$store->read('cutover.json');
-        if (($state['writer']??null)!=='php' ||
+        $generation=$store->legacyHandoffGeneration();
+        if (($state['connection_generation']??null)!==$generation ||
+            ($state['writer']??null)!=='php' ||
             ($state['supervised_cutover_completed']??null)!==true ||
             ($state['legacy_publisher_stopped']??null)!==true ||
             ($state['history_caught_up']??null)!==true ||

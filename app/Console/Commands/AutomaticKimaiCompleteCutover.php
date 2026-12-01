@@ -1,0 +1,79 @@
+<?php
+declare(strict_types=1);
+
+namespace App\Console\Commands;
+
+use App\AutomaticKimai\KimaiClient;
+use App\AutomaticKimai\LegacyCutoverAudit;
+use App\AutomaticKimai\LocalStore;
+use App\AutomaticKimai\PublicationGate;
+use Illuminate\Console\Command;
+use RuntimeException;
+use Throwable;
+
+/** One-time operator workflow, not a normal installation setting. */
+final class AutomaticKimaiCompleteCutover extends Command
+{
+    protected $signature='automatic-kimai:complete-cutover
+        {--native-upgrade : Verify an old native installation with no legacy history}
+        {--legacy-cache= : Frozen final Python SQLite snapshot}
+        {--verified-exclusive-writer : Operator independently verified that no legacy publisher can write}';
+
+    protected $description='Record an operator-verified native upgrade or reconciled legacy writer handoff';
+
+    public function handle(LocalStore $store): int
+    {
+        try {
+            $native=(bool)$this->option('native-upgrade');
+            $source=$this->option('legacy-cache');
+            if (!$this->option('verified-exclusive-writer') ||
+                $native===($source!==null) ||
+                ($source!==null && (!is_string($source)||$source===''))) {
+                throw new RuntimeException('Choose exactly one mode and verify exclusive writer ownership first');
+            }
+            return $store->withPublicationLock(function () use ($store,$native,$source) {
+                $profile=$store->profile();
+                $creds=$store->credentials();
+                if ($profile===null||empty($creds['KIMAI_BASE_URL'])||empty($creds['KIMAI_API_TOKEN'])) {
+                    throw new RuntimeException('Kimai account missing');
+                }
+                $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
+                $me=$api->me();
+                if (!is_int($me['id']??null)||$me['id']<1||($me['timezone']??null)!==$profile->get('timezone')) {
+                    throw new RuntimeException('Kimai account or timezone mismatch');
+                }
+                $api->validateCatalog($profile);
+                if ($native) {
+                    // Cannot override actual imported history, pending or
+                    // completed migration records with a native declaration.
+                    PublicationGate::confirmNativeOrigin($store);
+                } else {
+                    if (!PublicationGate::requiresLegacyCutover($store)) {
+                        throw new RuntimeException('Import and reconcile legacy history first');
+                    }
+                    $digest=LegacyCutoverAudit::snapshotDigest($source);
+                    $audit=(new LegacyCutoverAudit())->inspect($source,$store->root(),
+                        $me['id'],$profile->get('profile_id'));
+                    if (!$audit['state_parity_verified'] ||
+                        !hash_equals($digest,LegacyCutoverAudit::snapshotDigest($source))) {
+                        throw new RuntimeException('History parity or frozen snapshot verification failed');
+                    }
+                    $store->write('cutover.json',[
+                        'writer'=>'php','supervised_cutover_completed'=>true,
+                        'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+                        'verified_user_id'=>$me['id'],'profile_id'=>$profile->get('profile_id'),
+                        'history_snapshot_sha256'=>$digest,'snapshot_digest_format'=>'sqlite_files_v1',
+                        'verified_at_utc'=>gmdate('c'),
+                        'connection_generation'=>$store->legacyHandoffGeneration(),
+                    ]);
+                }
+                $this->line('CUTOVER_VERIFIED kimai_writes=0');
+                return self::SUCCESS;
+            });
+        } catch (Throwable $e) {
+            // Do not disclose paths, account data or credentials.
+            $this->error('CUTOVER_BLOCKED '.get_class($e));
+            return self::FAILURE;
+        }
+    }
+}

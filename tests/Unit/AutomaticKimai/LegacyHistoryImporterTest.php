@@ -109,8 +109,7 @@ final class LegacyHistoryImporterTest extends TestCase
         self::assertSame($hashes,array_map('hash_file',
             array_fill(0,count($files),'sha256'),$files));
 
-        // A repeated import requires a new handoff even if the copied
-        // rows are identical: the old source may have resumed publication.
+        // A verified no-op import must preserve a completed handoff.
         $store=new \App\AutomaticKimai\LocalStore($this->target);
         $store->write('cutover.json',[
             'writer'=>'php','supervised_cutover_completed'=>true,
@@ -118,7 +117,7 @@ final class LegacyHistoryImporterTest extends TestCase
         ]);
         $second=$importer->import($this->legacy,$this->target,1,'worker');
         self::assertSame(0,array_sum($second['newly_imported']));
-        self::assertFalse($store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertTrue($store->read('cutover.json')['supervised_cutover_completed']);
         $db=$this->open($this->target.'/ledger.sqlite3');
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM sessions')->fetchColumn());
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM intents')->fetchColumn());
@@ -146,6 +145,9 @@ final class LegacyHistoryImporterTest extends TestCase
         $importer=new LegacyHistoryImporter();
         $importer->import($this->legacy,$this->target,1,'worker');
 
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $store->write('cutover.json',['writer'=>'php','supervised_cutover_completed'=>true]);
+
         $next=$old;
         $next['end']='2026-11-10T10:05:00-03:00';
         $next['duration']=3900;
@@ -166,6 +168,7 @@ final class LegacyHistoryImporterTest extends TestCase
         };
         $out=$importer->import($this->legacy,$this->target,1,'worker',$verify);
         self::assertSame(1,$validated);
+        self::assertFalse($store->read('cutover.json')['supervised_cutover_completed']);
         self::assertSame(['sessions'=>1,'legacy_review_sessions'=>1],$out['updated_history']);
         self::assertSame(0,array_sum($out['newly_imported']));
         $newLedger=$this->open($this->target.'/ledger.sqlite3');
@@ -196,6 +199,9 @@ final class LegacyHistoryImporterTest extends TestCase
             ->execute([json_encode($base,JSON_THROW_ON_ERROR)]);
         $importer=new LegacyHistoryImporter();
         $importer->import($this->legacy,$this->target,1,'worker');
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $marker=['writer'=>'php','supervised_cutover_completed'=>true];
+        $store->write('cutover.json',$marker);
         $base['end']='2026-11-10T10:05:00-03:00';
         $base['duration']=3900;
         $ledger->prepare("UPDATE sessions SET remote_snapshot_json=?,evidence_digest=?,updated_at=?
@@ -207,6 +213,7 @@ final class LegacyHistoryImporterTest extends TestCase
                 static fn(int $id,array $snap):bool=>false);
             self::fail('Unverified changes must not migrate');
         } catch (RuntimeException) {
+            self::assertSame($marker,$store->read('cutover.json'));
             $target=$this->open($this->target.'/ledger.sqlite3');
             self::assertSame('evidence',$target->query(
                 "SELECT evidence_digest FROM sessions WHERE session_id='work-1'")->fetchColumn());
@@ -225,8 +232,16 @@ final class LegacyHistoryImporterTest extends TestCase
         $db=$this->open($this->target.'/ledger.sqlite3');
         $db->exec("INSERT INTO sessions VALUES (
             'another-session',777,'{\"id\":777}','different','2026-11-10T11:00:00Z')");
-        $this->expectException(\PDOException::class);
-        (new LegacyHistoryImporter())->import($this->legacy,$this->target,1,'worker');
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $marker=['writer'=>'php','supervised_cutover_completed'=>true];
+        $store->write('cutover.json',$marker);
+        try {
+            (new LegacyHistoryImporter())->import($this->legacy,$this->target,1,'worker');
+            self::fail('Remote ID collision accepted');
+        } catch (\PDOException) {
+            self::assertSame($marker,$store->read('cutover.json'));
+            self::assertSame(0,(int)$db->query('SELECT COUNT(*) FROM intents')->fetchColumn());
+        }
     }
 
     public function test_wrong_worker_identity_is_rejected_before_import(): void

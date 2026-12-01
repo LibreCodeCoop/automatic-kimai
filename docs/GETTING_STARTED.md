@@ -83,14 +83,48 @@ configurar a conta pela primeira vez, o aplicativo registra a origem local
 da instalação automaticamente. Uma restauração em um dispositivo novo
 também registra essa origem, sem copiar a autorização de outro dispositivo.
 
-Após atualizar uma instalação antiga sem origem conhecida, abra **Informar
-horas**. Confirme uma única vez que a instalação e a conta não dependem do
-publicador Python. Se você usou o publicador antigo ou não souber se ele
-continua ativo, solicite ao responsável pela implantação a verificação,
-desativação e reconciliação antes de publicar. A presença de histórico
-importado ou de um marcador de migração exige a reconciliação, mesmo após
-uma confirmação de origem. A troca de endereço do Kimai e a reimportação
-do histórico invalidam a autorização de migração.
+Após atualizar uma instalação antiga sem origem conhecida, a tela
+**Informar horas** informa se é necessária uma verificação pelo responsável
+pela implantação. Não é possível comprovar a exclusividade de um
+publicador legado em outro computador pela interface local. O responsável
+deve identificar e desativar os processos e agendamentos Python em todos
+os dispositivos da conta, impedir sua reinicialização e, quando possível,
+revogar a credencial específica do publicador antigo. Verifique também
+que não restaram publicações de resultado incerto.
+
+Somente para uma instalação antiga verificada como nativa, sem histórico
+legado, execute uma vez no runtime e no diretório de dados da instalação:
+
+```sh
+php artisan automatic-kimai:complete-cutover --native-upgrade --verified-exclusive-writer
+```
+
+O parâmetro é uma declaração do operador após essa verificação externa,
+não uma prova automática nem uma nova configuração para instalações novas.
+Se existia um publicador Python, não use o modo nativo. Após interromper o
+publicador antigo, prepare uma cópia privada e consistente dos três bancos
+SQLite do histórico final (sem WAL, journal ou SHM ativos). Verifique que
+a cópia e os registros remotos pertencem à conta e ao servidor configurados.
+No mesmo runtime e perfil PHP, execute:
+
+```sh
+php artisan automatic-kimai:import-legacy --legacy-cache=/caminho/snapshot --apply-import
+php artisan automatic-kimai:migration-audit --legacy-cache=/caminho/snapshot --strict
+php artisan automatic-kimai:complete-cutover --legacy-cache=/caminho/snapshot --verified-exclusive-writer
+```
+
+A conclusão valida a identidade, o catálogo, a paridade do histórico e o
+hash do snapshot final, sob o bloqueio de publicação. Se houver divergência
+ou resultado remoto incerto, não prossiga até reconciliar os dados. Os
+comandos não enviam lançamentos ao Kimai nem habilitam a publicação automática.
+
+Uma reimportação sem alterações no histórico de publicação ou rejeitada
+antes de gravar mantém a autorização existente; uma alteração real exige
+nova conclusão. Se houver falha entre commits, repita a importação a partir
+do snapshot final antes de concluir a migração. Uma troca de endereço
+bem-sucedida invalida a autorização anterior mesmo que se retorne ao
+endereço original. Uma falha ao salvar a conexão não invalida a autorização
+da conexão que permaneceu configurada.
 
 A antiga flag de escrita não é mais uma configuração funcional. Um valor
 já habilitado pode permanecer exclusivamente dentro do arquivo de

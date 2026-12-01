@@ -16,16 +16,16 @@ use Throwable;
  */
 final class LegacyHistoryImporter
 {
-    private const LEDGER_TABLES=[
+    public const LEDGER_TABLES=[
         'sessions'=>['session_id','remote_id','remote_snapshot_json','evidence_digest','updated_at'],
         'intents'=>['intent_id','session_id','action','state','remote_id','payload_json','updated_at'],
         'human_declarations'=>['session_id','declared_utc','local_start','local_end','category','user_id','basis','payroll_approved'],
     ];
-    private const REVIEW_COLUMNS=[
+    public const REVIEW_COLUMNS=[
         'id','day','start','end','status','proposed_json','source_digest',
         'approval_json','remote_id','reason','updated_utc','created_utc',
     ];
-    private const PUBLICATION_COLUMNS=[
+    public const PUBLICATION_COLUMNS=[
         'idempotency_key','approval_id','state','payload_json','remote_id',
         'reason_code','created_utc','updated_utc',
     ];
@@ -97,11 +97,6 @@ final class LegacyHistoryImporter
                 'confirmed_rounded','superseded'
             ],true));
 
-        // Re-import may advance the frozen history. A previously verified
-        // handoff cannot authorize writes against a changed snapshot.
-        (new LocalStore($target))->write('cutover.json',[
-            'writer'=>'python','supervised_cutover_completed'=>false,
-        ]);
         $ledger=new Ledger($target.'/ledger.sqlite3',$userId,$profileId);
         $ledger->close();
         $queue=new ReviewQueue($target.'/review_queue.sqlite3');
@@ -135,9 +130,14 @@ final class LegacyHistoryImporter
         $this->validateImport($newLedger,'legacy_publications',self::PUBLICATION_COLUMNS,$publications);
         $this->validateImport($newQueue,'legacy_review_sessions',self::REVIEW_COLUMNS,$reviewRows);
 
+        // Stage BOTH destinations before changing the handoff. A conflict
+        // (including a secondary UNIQUE collision) rolls both back while
+        // leaving a previously verified authorization untouched.
         $imported=[];
+        $store=new LocalStore($target);
         $newLedger->exec('BEGIN IMMEDIATE');
         try {
+            $newQueue->exec('BEGIN IMMEDIATE');
             foreach (self::LEDGER_TABLES as $table=>$columns) {
                 $imported[$table]=$this->insertMissing($newLedger,$table,$columns,$sourceRows[$table]);
             }
@@ -145,21 +145,25 @@ final class LegacyHistoryImporter
                 'legacy_publications',self::PUBLICATION_COLUMNS,$publications);
             $updatedLedger=$this->advanceVerifiedRows($newLedger,'sessions',
                 self::LEDGER_TABLES['sessions'],$sourceRows['sessions']);
-            $newLedger->commit();
-        } catch (Throwable $e) {
-            if ($newLedger->inTransaction())$newLedger->rollBack();
-            throw $e;
-        }
-        // Independent SQLite files: if a crash occurs between commits the
-        // next invocation finishes remaining rows without duplicating them.
-        $newQueue->exec('BEGIN IMMEDIATE');
-        try {
             $imported['legacy_review_sessions']=$this->insertMissing($newQueue,
                 'legacy_review_sessions',self::REVIEW_COLUMNS,$reviewRows);
             $updatedReview=$this->advanceVerifiedRows($newQueue,'legacy_review_sessions',
                 self::REVIEW_COLUMNS,$reviewRows);
+
+            // Only an actual publication-history change invalidates a
+            // completed handoff. Persist pending BEFORE either commit so
+            // interruption between independent DB commits fails closed.
+            if (array_sum($imported)+$updatedLedger+$updatedReview>0) {
+                $store->write('cutover.json',[
+                    'writer'=>'python','supervised_cutover_completed'=>false,
+                ]);
+            } else {
+                PublicationGate::beginLegacyMigration($store);
+            }
+            $newLedger->commit();
             $newQueue->commit();
         } catch (Throwable $e) {
+            if ($newLedger->inTransaction())$newLedger->rollBack();
             if ($newQueue->inTransaction())$newQueue->rollBack();
             throw $e;
         }

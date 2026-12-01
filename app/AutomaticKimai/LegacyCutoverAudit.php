@@ -16,7 +16,7 @@ use RuntimeException;
 final class LegacyCutoverAudit
 {
     /** @return array<string,mixed> */
-    public function inspect(string $legacyCache,string $phpState): array
+    public function inspect(string $legacyCache,string $phpState,?int $userId=null,?string $profileId=null): array
     {
         $legacy=rtrim($legacyCache,'/');
         $target=rtrim($phpState,'/');
@@ -35,6 +35,18 @@ final class LegacyCutoverAudit
         $db=[];
         foreach ($sources as $key=>$filename) {
             $db[$key]=$this->openPrivate($filename);
+        }
+        if ($userId!==null || $profileId!==null) {
+            if ($userId===null||$userId<1||$profileId===null||$profileId==='') {
+                throw new RuntimeException('Missing migration identity');
+            }
+            $expected=CanonicalJson::digest(['user'=>$userId,'profile'=>$profileId],false);
+            foreach (['python_ledger','php_ledger'] as $ledger) {
+                $identity=$db[$ledger]->query("SELECT value FROM context WHERE key='identity'")->fetchColumn();
+                if (!is_string($identity)||!hash_equals($expected,$identity)) {
+                    throw new RuntimeException('Migration ledger identity mismatch');
+                }
+            }
         }
         // The legacy audio observer writes timestamps/stream metadata, not
         // recordings. An audio history is a parity requirement if present.
@@ -121,6 +133,20 @@ final class LegacyCutoverAudit
         // Active review differences do not block cutover when original
         // approvals and evidence are preserved in the immutable archive.
         $informational=['queue_missing'=>true,'queue_evidence_changed'=>true];
+        if ($userId!==null) {
+            // Completion requires exact source rows, not merely matching
+            // IDs/counts. PHP may contain additional newer native records.
+            $differences=0;
+            foreach (LegacyHistoryImporter::LEDGER_TABLES as $table=>$columns) {
+                $differences+=$this->differentRows($db['python_ledger'],$table,
+                    $db['php_ledger'],$table,$columns);
+            }
+            $differences+=$this->differentRows($db['python_outbox'],'publications',
+                $db['php_ledger'],'legacy_publications',LegacyHistoryImporter::PUBLICATION_COLUMNS);
+            $differences+=$this->differentRows($db['python_queue'],'sessions',
+                $db['php_queue'],'legacy_review_sessions',LegacyHistoryImporter::REVIEW_COLUMNS);
+            $checks['legacy_history_row_differences']=$differences;
+        }
         $blockers=array_keys(array_filter($checks,
             static fn($value,$name)=>$value>0&&!isset($informational[$name]),
             ARRAY_FILTER_USE_BOTH));
@@ -149,6 +175,62 @@ final class LegacyCutoverAudit
             'blocker_counts'=>$checks,
             'blocker_codes'=>$blockers,
         ];
+    }
+
+    /** Fingerprint a frozen, owner-private snapshot, not a live SQLite WAL. */
+    public static function snapshotDigest(string $legacyCache): string
+    {
+        $root=rtrim($legacyCache,'/');
+        if ($root===''||!str_starts_with($root,'/')||!is_dir($root)||is_link($root)) {
+            throw new RuntimeException('Frozen private snapshot required');
+        }
+        $names=['cooperator_agent_state/ledger.sqlite3','session_review_queue.sqlite3',
+            'kimai_publish_outbox.sqlite3'];
+        if (file_exists($root.'/telegram_audio_metadata.sqlite3')||is_link($root.'/telegram_audio_metadata.sqlite3')) {
+            $names[]='telegram_audio_metadata.sqlite3';
+        }
+        $hashes=[];
+        foreach ($names as $name) {
+            $path=$root.'/'.$name;
+            if (!is_file($path)||is_link($path)||is_link(dirname($path))||
+                (DIRECTORY_SEPARATOR==='/'&&(fileperms($path)&0077)!==0)) {
+                throw new RuntimeException('Invalid frozen snapshot file');
+            }
+            foreach (['-wal','-journal','-shm'] as $suffix) {
+                if (file_exists($path.$suffix)||is_link($path.$suffix)) {
+                    throw new RuntimeException('Snapshot must be checkpointed and offline');
+                }
+            }
+            $hash=hash_file('sha256',$path);
+            if ($hash===false)throw new RuntimeException('Unable to fingerprint snapshot');
+            $hashes[$name]=$hash;
+        }
+        return CanonicalJson::digest($hashes,false);
+    }
+
+    private function differentRows(PDO $source,string $sourceTable,PDO $target,string $targetTable,
+                                   array $columns): int
+    {
+        $before=$this->rows($source,$sourceTable,$columns);
+        $after=$this->optionalRows($target,$targetTable,$columns);
+        $key=$columns[0];
+        $indexed=[];
+        foreach ($after as $row)$indexed[$row[$key]]=$row;
+        $differences=0;
+        foreach ($before as $row) {
+            $candidate=$indexed[$row[$key]]??null;
+            if ($candidate===null) {
+                $differences++;
+                continue;
+            }
+            foreach ($columns as $column) {
+                if ($row[$column]!==$candidate[$column]) {
+                    $differences++;
+                    break;
+                }
+            }
+        }
+        return $differences;
     }
 
     private function openPrivate(string $filename): PDO

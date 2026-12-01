@@ -105,7 +105,7 @@ final class ManualPublicationTest extends TestCase
         self::assertFalse($this->store->profile()->allowsAutomaticPublication());
         self::assertFileDoesNotExist($this->store->root().'/cutover.json');
         self::assertTrue(PublicationGate::hasNativeOrigin($this->store));
-        $this->get('http://localhost/?view=manual')->assertOk()->assertDontSee('Confirmação única após a atualização');
+        $this->get('http://localhost/?view=manual')->assertOk()->assertDontSee('Verificação única de instalação antiga');
         $entry=$this->entry();
         $this->post('http://localhost/manual',array_replace($entry,['confirmed'=>0]))
             ->assertSessionHasErrors('confirmed');
@@ -134,7 +134,7 @@ final class ManualPublicationTest extends TestCase
         self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
     }
 
-    public function test_pre_upgrade_shadow_cannot_publish_until_origin_is_confirmed(): void
+    public function test_pre_upgrade_shadow_requires_operator_verification_not_a_web_confirmation(): void
     {
         // Reproduce the previous desktop/shadow initializer: valid profile and
         // encrypted credentials, no cutover record and no imported history.
@@ -153,14 +153,18 @@ final class ManualPublicationTest extends TestCase
         \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);
         self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
         $this->get('http://localhost/?view=manual')->assertOk()
-            ->assertSee('Confirmação única após a atualização');
-        $this->post('http://localhost/manual/confirm-native-installation',[
-            'native_installation_confirmed'=>0,
-        ])->assertSessionHasErrors('native_installation_confirmed');
-        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+            ->assertSee('Verificação única de instalação antiga');
         $this->post('http://localhost/manual/confirm-native-installation',[
             'native_installation_confirmed'=>1,
-        ])->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+        ])->assertNotFound();
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',[
+            '--native-upgrade'=>true,
+        ]));
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',[
+            '--native-upgrade'=>true,'--verified-exclusive-writer'=>true,
+        ]));
         self::assertTrue(PublicationGate::hasNativeOrigin($this->store));
         self::assertSame(0,$this->state()['post_count']);
         $this->post('http://localhost/manual',$this->entry())
@@ -191,7 +195,8 @@ final class ManualPublicationTest extends TestCase
         $this->connect(str_replace('127.0.0.1','localhost',$this->url));
         $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
         self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
-        self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertNotNull($this->store->legacyHandoffGeneration());
     }
 
     public function test_automatic_cycle_aborts_if_setup_revokes_consent_before_write_lock(): void
@@ -260,15 +265,149 @@ final class ManualPublicationTest extends TestCase
         self::assertSame('true',$this->store->credentials()['KIMAI_AUTO_PREVIEW_OPT_IN']);
     }
 
+    private function verifiedHandoff(): array
+    {
+        return [
+            'writer'=>'php','supervised_cutover_completed'=>true,
+            'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+            'verified_user_id'=>1,'profile_id'=>'test-worker',
+            'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+        ];
+    }
+
+    public function test_failed_endpoint_save_keeps_existing_handoff_and_account_usable(): void
+    {
+        $this->connect();
+        $marker=$this->verifiedHandoff();
+        $this->store->write('cutover.json',$marker);
+        $original=$this->store->credentials();
+        $encrypter=Crypt::getFacadeRoot();
+        // Fail while preparing the replacement of secrets.enc. The old
+        // endpoint and completed handoff must both remain unchanged.
+        Crypt::swap(new class($encrypter) {
+            public function __construct(private object $delegate) {}
+            public function decryptString($value): string {return $this->delegate->decryptString($value);}
+            public function encryptString($value): never {throw new RuntimeException('Injected credential write failure');}
+        });
+        try {
+            $this->store->saveCredentials([
+                'KIMAI_BASE_URL'=>str_replace('127.0.0.1','localhost',$this->url),
+            ]);
+            self::fail('Credential write should fail');
+        } catch (RuntimeException $e) {
+            self::assertSame('Injected credential write failure',$e->getMessage());
+        } finally {
+            Crypt::swap($encrypter);
+        }
+        self::assertSame($original,$this->store->credentials());
+        self::assertSame($marker,$this->store->read('cutover.json'));
+        self::assertNull($this->store->legacyHandoffGeneration());
+        $this->post('http://localhost/manual',$this->entry())
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+        self::assertSame(1,$this->state()['post_count']);
+    }
+
+    public function test_successful_endpoint_changes_never_reuse_previous_handoff_even_if_changed_back(): void
+    {
+        $this->connect();
+        $marker=$this->verifiedHandoff();
+        $this->store->write('cutover.json',$marker);
+        $this->connect(str_replace('127.0.0.1','localhost',$this->url));
+        $first=$this->store->legacyHandoffGeneration();
+        self::assertNotNull($first);
+        self::assertSame($marker,$this->store->read('cutover.json'));
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        $this->connect($this->url);
+        self::assertNotSame($first,$this->store->legacyHandoffGeneration());
+        self::assertArrayNotHasKey('legacy_handoff_generation',$this->store->credentials());
+        self::assertArrayNotHasKey('legacy_handoff_generation',
+            \App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true)['credentials']);
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        self::assertSame(0,$this->state()['post_count']);
+    }
+
+    public function test_corrupt_ledger_displays_safe_diagnostic_and_blocks_manual_submission(): void
+    {
+        $this->connect();
+        file_put_contents($this->store->ledgerFile(),'not a database');
+        chmod($this->store->ledgerFile(),0600);
+        $this->get('http://localhost/?view=manual')->assertOk()
+            ->assertSee('Não foi possível verificar o estado da migração ou o histórico local')
+            ->assertDontSee('Verificação única de instalação antiga')
+            ->assertDontSee('SQLSTATE');
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        self::assertSame(0,$this->state()['post_count']);
+    }
+
     public function test_pending_legacy_cutover_blocks_manual_publication(): void
     {
         $this->connect();
         \App\AutomaticKimai\PublicationGate::beginLegacyMigration($this->store);
-        $this->post('http://localhost/manual/confirm-native-installation',[
-            'native_installation_confirmed'=>1,
-        ])->assertSessionHasErrors('manual');
+        self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',[
+            '--native-upgrade'=>true,'--verified-exclusive-writer'=>true,
+        ]));
         $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
         self::assertSame(0,$this->state()['post_count']);
+    }
+
+    public function test_operator_can_complete_real_legacy_handoff_after_import_and_recover_after_endpoint_change(): void
+    {
+        if (DIRECTORY_SEPARATOR!=='/')self::markTestSkipped('Legacy Python snapshot import uses POSIX paths');
+        $this->connect();
+        $source=$this->store->root().'/fixture-legacy';
+        mkdir($source,0700);
+        mkdir($source.'/cooperator_agent_state',0700);
+        try {
+            $ledger=new \App\AutomaticKimai\Ledger($source.'/cooperator_agent_state/ledger.sqlite3',1,'test-worker');
+            $ledger->close();
+            $queue=new \App\AutomaticKimai\ReviewQueue($source.'/session_review_queue.sqlite3');
+            $queue->close();
+            $outboxFile=$source.'/kimai_publish_outbox.sqlite3';
+            $db=new \PDO('sqlite:'.$outboxFile);
+            chmod($outboxFile,0600);
+            $db->exec('CREATE TABLE publications(
+                idempotency_key TEXT PRIMARY KEY,approval_id TEXT UNIQUE,state TEXT,
+                payload_json TEXT,remote_id INTEGER,reason_code TEXT,created_utc TEXT,updated_utc TEXT)');
+            $db->prepare('INSERT INTO publications VALUES (?,?,?,?,?,?,?,?)')->execute([
+                'fixture-key','fixture-approval','confirmed','{"description":"fixture"}',
+                777,null,gmdate('c'),gmdate('c'),
+            ]);
+            $db=null;
+            $options=['--legacy-cache'=>$source,'--verified-exclusive-writer'=>true];
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            self::assertSame(0,Artisan::call('automatic-kimai:import-legacy',[
+                '--legacy-cache'=>$source,'--apply-import'=>true,
+            ]));
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',[
+                '--legacy-cache'=>$source,
+            ]));
+            // A row with the same identifiers and status but a different
+            // payload must not pass the final (strict) parity audit.
+            $db=new \PDO('sqlite:'.$outboxFile);
+            $db->prepare('UPDATE publications SET payload_json=?')->execute(['{"description":"changed"}']);
+            $db=null;
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
+            $db=new \PDO('sqlite:'.$outboxFile);
+            $db->prepare('UPDATE publications SET payload_json=?')->execute(['{"description":"fixture"}']);
+            $db=null;
+            self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',$options));
+            PublicationGate::assertLegacyCutoverReady($this->store,$this->store->profile(),1);
+            $this->connect(str_replace('127.0.0.1','localhost',$this->url));
+            $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+            self::assertSame(0,$this->state()['post_count']);
+            self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',$options));
+            self::assertSame($this->store->legacyHandoffGeneration(),
+                $this->store->read('cutover.json')['connection_generation']);
+            $this->post('http://localhost/manual',$this->entry())
+                ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+            self::assertSame(1,$this->state()['post_count']);
+        } finally {
+            foreach (glob($source.'/cooperator_agent_state/*')?:[] as $file)@unlink($file);
+            @rmdir($source.'/cooperator_agent_state');
+            foreach (glob($source.'/*')?:[] as $file)@unlink($file);
+            @rmdir($source);
+        }
     }
 
     public function test_fresh_writer_preflight_requires_automatic_consent_and_no_legacy_snapshot(): void
@@ -298,7 +437,8 @@ final class ManualPublicationTest extends TestCase
         $this->connect($this->url.'/');
         self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);
         $this->connect(str_replace('127.0.0.1','localhost',$this->url));
-        self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertNotNull($this->store->legacyHandoffGeneration());
         $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
         self::assertSame(0,$this->state()['post_count']);
     }
@@ -315,7 +455,8 @@ final class ManualPublicationTest extends TestCase
         $snapshot=\App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true);
         $snapshot['credentials']['KIMAI_BASE_URL']=str_replace('127.0.0.1','localhost',$this->url);
         \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);
-        self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);
+        self::assertNotNull($this->store->legacyHandoffGeneration());
         $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
         self::assertSame(0,$this->state()['post_count']);
     }

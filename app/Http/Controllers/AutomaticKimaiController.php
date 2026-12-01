@@ -142,9 +142,20 @@ final class AutomaticKimaiController extends Controller
             }
             $calendar=WeeklyCalendar::decorate($calendar);
         }
+        $needsNativeConfirmation=false;
+        $publicationDiagnostic=null;
+        if ($view==='manual' && $this->store->profile()!==null) {
+            try {
+                $needsNativeConfirmation=PublicationGate::needsNativeConfirmation($this->store);
+            } catch (Throwable) {
+                // No raw SQLite paths/errors; never offer confirmation when
+                // the state cannot be inspected safely.
+                $publicationDiagnostic='Não foi possível verificar o estado da migração ou o histórico local. A publicação está bloqueada. Solicite a verificação do banco de dados ao responsável pela implantação.';
+            }
+        }
         return view('automatic-kimai.dashboard',[
-            'needsNativeConfirmation'=>$view==='manual' && $this->store->profile()!==null &&
-                PublicationGate::needsNativeConfirmation($this->store),
+            'needsNativeConfirmation'=>$needsNativeConfirmation,
+            'publicationDiagnostic'=>$publicationDiagnostic,
             'reviewRows'=>$reviewRows,
             'calendar'=>$calendar,
             'settingsSyncStatus'=>$view==='settings_sync' ?
@@ -389,29 +400,6 @@ final class AutomaticKimaiController extends Controller
             return back()->with('ok','Read-only analysis complete. '.$status['result']);
         } catch(Throwable $e) {
             return back()->withErrors(['sync'=>get_class($e).': '.$e->getMessage()]);
-        }
-    }
-
-    public function confirmNativeInstallation(Request $request): RedirectResponse
-    {
-        $this->local($request);
-        $request->validate(['native_installation_confirmed'=>'accepted']);
-        try {
-            $this->store->withPublicationLock(function () {
-                $profile=$this->store->profile();
-                if ($profile===null)throw new RuntimeException('Configure sua conta Kimai primeiro.');
-                $creds=$this->store->credentials();
-                $api=new KimaiClient($creds['KIMAI_BASE_URL']??'',$creds['KIMAI_API_TOKEN']??'');
-                $me=$api->me();
-                if (!is_int($me['id']??null)||$me['id']<1||($me['timezone']??null)!==$profile->get('timezone')) {
-                    throw new RuntimeException('Conta Kimai incompatível com o perfil local.');
-                }
-                $api->validateCatalog($profile);
-                PublicationGate::confirmNativeOrigin($this->store);
-            });
-            return back()->with('ok','Origem da instalação confirmada. Você pode registrar horas manualmente.');
-        } catch (Throwable $e) {
-            return back()->withErrors(['manual'=>$e->getMessage()]);
         }
     }
 

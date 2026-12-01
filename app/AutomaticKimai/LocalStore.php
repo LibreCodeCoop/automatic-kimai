@@ -62,10 +62,16 @@ final class LocalStore
         if (!$file)throw new RuntimeException('Unable to reserve private file');
         chmod($tmp,0600);
         try {
-            if (fwrite($file,$payload)===false)throw new RuntimeException('Unable to write JSON');
-            fflush($file);
-        } finally {fclose($file);}
-        if (!rename($tmp,$path))throw new RuntimeException('Unable to publish private JSON');
+            try {
+                if (fwrite($file,$payload)!==strlen($payload)||!fflush($file)) {
+                    throw new RuntimeException('Unable to write complete JSON');
+                }
+            } finally {fclose($file);}
+            if (!rename($tmp,$path))throw new RuntimeException('Unable to publish private JSON');
+        } finally {
+            // A failed/partial write must never replace the old snapshot.
+            if (is_file($tmp))@unlink($tmp);
+        }
         chmod($path,0600);
     }
 
@@ -121,8 +127,18 @@ final class LocalStore
     {
         $data=$this->storedCredentials();
         // Neither publication nor configuration sync can read the old flag.
-        unset($data['KIMAI_WRITE_ENABLED']);
+        unset($data['KIMAI_WRITE_ENABLED'],$data['legacy_handoff_generation']);
         return $data;
+    }
+
+    /** Private connection epoch, never part of a portable settings snapshot. */
+    public function legacyHandoffGeneration(): ?string
+    {
+        $value=$this->storedCredentials()['legacy_handoff_generation']??null;
+        if ($value!==null && (!is_string($value)||!preg_match('/^[a-f0-9]{32}$/D',$value))) {
+            throw new RuntimeException('Invalid connection generation');
+        }
+        return $value;
     }
 
     public function saveCredentials(array $new): void
@@ -160,6 +176,7 @@ final class LocalStore
             'profile'=>$this->profile()?->toArray(),
             'credentials'=>$this->credentials(),
             'sources'=>$this->sources(),
+            'handoff_generation'=>$this->legacyHandoffGeneration(),
         ]);
     }
 
@@ -182,31 +199,36 @@ final class LocalStore
             if (!is_scalar($value))throw new RuntimeException('Invalid credential');
             $merged[$key]=(string)$value;
         }
-        // Invalidate before replacing credentials: a handoff for one server
-        // must never authorize another server with the same numeric user ID.
+        // Rotate the handoff generation in the SAME atomic encrypted file
+        // as the endpoint. A failed replacement retains A's authorization;
+        // B (and a later switch back to A) cannot use the old generation.
         $nextEndpoint=$merged['KIMAI_BASE_URL']??null;
-        if ($nextEndpoint!==null &&
+        if ($previousEndpoint!==null && $nextEndpoint!==null &&
             rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/')) {
-            if (PublicationGate::requiresLegacyCutover($this)) {
-                $this->write('cutover.json',[
-                    'writer'=>'python','supervised_cutover_completed'=>false,
-                ]);
-            }
-            // Never restore a previously enabled legacy flag for a different endpoint.
+            $merged['legacy_handoff_generation']=bin2hex(random_bytes(16));
             unset($merged['KIMAI_WRITE_ENABLED']);
         }
+        $this->replaceCredentials($merged);
+    }
+
+    private function replaceCredentials(array $credentials): void
+    {
         $path=$this->path('secrets.enc');
+        $encrypted=Crypt::encryptString(json_encode($credentials,JSON_THROW_ON_ERROR));
         $tmp=$path.'.'.bin2hex(random_bytes(6)).'.tmp';
-        $encrypted=Crypt::encryptString(json_encode($merged,JSON_THROW_ON_ERROR));
         $file=fopen($tmp,'x');
         if (!$file)throw new RuntimeException('Cannot create private credential file');
         chmod($tmp,0600);
         try {
-            fwrite($file,$encrypted);
-            fflush($file);
-        } finally {fclose($file);}
-        if (!rename($tmp,$path))throw new RuntimeException('Cannot update credentials');
-        chmod($path,0600);
+            try {
+                if (fwrite($file,$encrypted)!==strlen($encrypted)||!fflush($file)) {
+                    throw new RuntimeException('Cannot write complete credentials');
+                }
+            } finally {fclose($file);}
+            if (!rename($tmp,$path))throw new RuntimeException('Cannot update credentials');
+        } finally {
+            if (is_file($tmp))@unlink($tmp);
+        }
     }
 
     /** Discard only the named secrets, using the same atomic encrypted store. */
@@ -220,17 +242,7 @@ final class LocalStore
         $credentials=$this->storedCredentials();
         if (($credentials['KIMAI_WRITE_ENABLED']??null)!=='true')unset($credentials['KIMAI_WRITE_ENABLED']);
         foreach ($keys as $key)unset($credentials[$key]);
-        $path=$this->path('secrets.enc');
-        $tmp=$path.'.'.bin2hex(random_bytes(6)).'.tmp';
-        $file=fopen($tmp,'x');
-        if (!$file)throw new RuntimeException('Cannot clear selected credentials');
-        chmod($tmp,0600);
-        try {
-            fwrite($file,Crypt::encryptString(json_encode($credentials,JSON_THROW_ON_ERROR)));
-            fflush($file);
-        } finally {fclose($file);}
-        if (!rename($tmp,$path))throw new RuntimeException('Cannot publish cleared credentials');
-        chmod($path,0600);
+        $this->replaceCredentials($credentials);
     }
 
     /** Local disconnect; remote GitHub token revocation is managed on GitHub. */

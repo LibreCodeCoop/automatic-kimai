@@ -1,13 +1,12 @@
 <section><h2>Informar horas manualmente</h2>
 <p class="muted">Registre horas trabalhadas, inclusive reuniões e atividades presenciais. Informe os horários reais. Caso tenha feito uma pausa, use o campo opcional para descontá-la. O faturamento dos clientes é tratado separadamente no sistema financeiro.</p>
+@if($publicationDiagnostic)
+<div class="notice" role="alert"><p>{{$publicationDiagnostic}}</p></div>
+@endif
 @if($needsNativeConfirmation)
 <div class="notice" role="status">
-<p><strong>Confirmação única após a atualização</strong></p>
-<p>Esta instalação antiga não possui informação suficiente para distinguir uma instalação comum de uma migração. Se esta conta era usada pelo publicador Python, solicite a conclusão da migração antes de registrar horas.</p>
-<form method="post" action="{{route('kimai.confirm-native-installation')}}">@csrf
-<label><input type="checkbox" name="native_installation_confirmed" value="1" required> Confirmo que esta instalação e conta Kimai não dependem da migração do antigo publicador Python.</label>
-<button type="submit">Confirmar instalação</button>
-</form>
+<p><strong>Verificação única de instalação antiga</strong></p>
+<p>Esta instalação não possui informação suficiente para distinguir uma instalação comum de uma migração. Solicite ao responsável pela implantação a verificação de que não há publicador Python ativo para esta conta e a regularização da origem local. Não é necessário configurar uma flag de escrita.</p>
 </div>
 @endif
 <form method="post" action="{{route('kimai.manual')}}">@csrf
@@ -26,6 +25,6 @@
 </div>
 </details>
 <label><input type="checkbox" name="confirmed" value="1"> Confirmo que realizei pessoalmente o trabalho, excluindo pausas e execução autônoma da IA.</label>
-<button type="submit">Registrar horas no Kimai</button>
+<button type="submit" @disabled($publicationDiagnostic!==null || $needsNativeConfirmation)>Registrar horas no Kimai</button>
 </form>
 </section>

@@ -18,8 +18,6 @@ Route::post('/attendance/submit',[AutomaticKimaiController::class,'attendanceSub
 Route::post('/sources',[AutomaticKimaiController::class,'sources'])->name('kimai.sources');
 Route::post('/analyze',[AutomaticKimaiController::class,'capture'])->name('kimai.analyze');
 Route::post('/manual',[AutomaticKimaiController::class,'manual'])->name('kimai.manual');
-Route::post('/manual/confirm-native-installation',[AutomaticKimaiController::class,'confirmNativeInstallation'])
-    ->middleware('throttle:6,1')->name('kimai.confirm-native-installation');
 // Explicit worker approval modifies local SQLite only; no HTTP POST to Kimai.
 Route::post('/review/approve',[ReviewDecisionController::class,'approve'])
     ->middleware('throttle:12,1')->name('kimai.review-approve');

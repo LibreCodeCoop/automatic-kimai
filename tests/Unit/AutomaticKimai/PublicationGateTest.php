@@ -146,6 +146,21 @@ final class PublicationGateTest extends TestCase
         PublicationGate::assertManualReady($this->store,$this->profile(false),1);
     }
 
+    public function test_markerless_legacy_history_overrides_confirmed_native_provenance(): void
+    {
+        PublicationGate::confirmNativeOrigin($this->store);
+        $ledger=new \App\AutomaticKimai\Ledger($this->store->ledgerFile(),1,'worker');
+        $ledger->close();
+        $db=new \PDO('sqlite:'.$this->store->ledgerFile());
+        $db->exec('CREATE TABLE legacy_publications (id TEXT)');
+        $db=null;
+        self::assertTrue(PublicationGate::hasNativeOrigin($this->store));
+        self::assertFileDoesNotExist($this->store->root().'/cutover.json');
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('migração');
+        PublicationGate::assertManualReady($this->store,$this->profile(false),1);
+    }
+
     public function test_operator_handoff_check_never_accepts_missing_cutover(): void
     {
         $this->expectException(RuntimeException::class);
