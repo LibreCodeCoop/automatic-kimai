@@ -262,6 +262,11 @@ final class LocalStore
         $this->write('settings-sync-key.json',[]);
     }
 
+    public function setSources(array $sources): void
+    {
+        $this->withPublicationLock(fn()=>$this->mergeSources($sources));
+    }
+
     public function sources(): array
     {
         $saved=$this->read('sources.json');
@@ -274,11 +279,6 @@ final class LocalStore
             'telegram_setup'=>(bool)($saved['telegram']??false),
             'chatgpt_browser'=>true,'claude_browser'=>true,
         ],$saved);
-    }
-
-    public function setSources(array $sources): void
-    {
-        $this->withPublicationLock(fn()=>$this->mergeSources($sources));
     }
 
     private function mergeSources(array $sources): void
