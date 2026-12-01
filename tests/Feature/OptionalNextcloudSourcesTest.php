@@ -301,8 +301,7 @@ final class OptionalNextcloudSourcesTest extends TestCase
     {
         // The companion PR removes the old writer flag. This fixture works
         // both before and after that independently mergeable change.
-        $nativeGate=method_exists($this->local,'registerFreshInstallation');
-        if ($nativeGate)$this->local->registerFreshInstallation();
+        $nativeGate=method_exists($this->local,'isFreshInstallation');
         [$seed,$at]=$this->seedTelegramContext();
         $profile=new Profile(array_replace($seed->toArray(),[
             'sync_mode'=>'preview_nonbillable','allow_auto_nonbillable_preview'=>true,'lookback_days'=>1,
@@ -322,6 +321,7 @@ final class OptionalNextcloudSourcesTest extends TestCase
             ]);
         }
         $this->local->saveCredentials($credentials);
+        if ($nativeGate)\App\AutomaticKimai\PublicationGate::confirmNativeOrigin($this->local,1,true);
         $day=$at->format('Y-m-d');
         $this->local->write('aw_sanitized_'.$day.'.json',[
             'local_date'=>$day,'events'=>[[
