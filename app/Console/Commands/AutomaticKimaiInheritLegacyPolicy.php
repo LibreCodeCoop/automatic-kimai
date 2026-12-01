@@ -72,8 +72,10 @@ final class AutomaticKimaiInheritLegacyPolicy extends Command
                 'remote_write_enabled_by_command'=>false,
             ];
             if ($this->option('apply-policy')) {
-                PublicationGate::beginLegacyMigration($store);
-                $store->saveProfile($next);
+                $store->withPublicationLock(function () use ($store,$next) {
+                    PublicationGate::beginLegacyMigration($store);
+                    $store->saveProfile($next);
+                });
             }
             $this->line(json_encode($result,JSON_THROW_ON_ERROR));
             return self::SUCCESS;

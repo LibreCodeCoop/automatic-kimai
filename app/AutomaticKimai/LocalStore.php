@@ -75,12 +75,36 @@ final class LocalStore
         return $raw===[]?null:new Profile($raw);
     }
 
-    public function saveProfile(Profile $profile): void
+    /** Serialize settings changes with all Kimai publication and reconciliation. */
+    private mixed $publicationLock=null;
+
+    public function withPublicationLock(callable $operation): mixed
     {
-        $this->write('profile.json',$profile->toArray());
+        if (is_resource($this->publicationLock))return $operation();
+        $path=$this->path('daily.lock');
+        $lock=fopen($path,'c');
+        if (!$lock)throw new RuntimeException('Cannot acquire private reconciliation lock');
+        chmod($path,0600);
+        if (!flock($lock,LOCK_EX|LOCK_NB)) {
+            fclose($lock);
+            throw new RuntimeException('Another reconciliation is running');
+        }
+        $this->publicationLock=$lock;
+        try {return $operation();}
+        finally {
+            $this->publicationLock=null;
+            flock($lock,LOCK_UN);
+            fclose($lock);
+        }
     }
 
-    public function credentials(): array
+    public function saveProfile(Profile $profile): void
+    {
+        $this->withPublicationLock(fn()=>$this->write('profile.json',$profile->toArray()));
+    }
+
+    /** Keep an existing obsolete flag only for code-only rollback compatibility. */
+    private function storedCredentials(): array
     {
         $path=$this->path('secrets.enc');
         if (!is_file($path))return [];
@@ -90,7 +114,13 @@ final class LocalStore
             $data=json_decode(Crypt::decryptString($encoded),true,512,JSON_THROW_ON_ERROR);
         } catch (\Throwable) {throw new RuntimeException('Cannot decrypt local credentials with this app key');}
         if (!is_array($data))throw new RuntimeException('Invalid decrypted credentials');
-        // Ignore the obsolete Python-to-PHP writer flag in existing encrypted stores.
+        return $data;
+    }
+
+    public function credentials(): array
+    {
+        $data=$this->storedCredentials();
+        // Neither publication nor configuration sync can read the old flag.
         unset($data['KIMAI_WRITE_ENABLED']);
         return $data;
     }
@@ -107,29 +137,45 @@ final class LocalStore
         if (array_diff(array_keys($new),$approved)!==[]) {
             throw new RuntimeException('Unknown secret or setting');
         }
-        $lock=null;
-        if (array_key_exists('KIMAI_BASE_URL',$new)) {
-            $lock=fopen($this->path('daily.lock'),'c');
-            if (!$lock)throw new RuntimeException('Cannot lock Kimai connection');
-            chmod($this->path('daily.lock'),0600);
-            if (!flock($lock,LOCK_EX|LOCK_NB)) {
-                fclose($lock);
-                throw new RuntimeException('Another reconciliation is running');
+        $this->withPublicationLock(fn()=>$this->mergeCredentials($new));
+    }
+
+    /** Called under the publication lock before initial setup or restore. */
+    public function registerFreshInstallation(): void
+    {
+        $this->withPublicationLock(function () {
+            $creds=$this->credentials();
+            if ($this->profile()===null && empty($creds['KIMAI_BASE_URL']) &&
+                empty($creds['KIMAI_API_TOKEN']) && !file_exists($this->ledgerFile()) &&
+                !file_exists($this->reviewQueueFile()) && !PublicationGate::requiresLegacyCutover($this)) {
+                $this->write('installation-origin.json',['origin'=>'native','basis'=>'fresh_setup']);
             }
-        }
-        try {
-            $this->mergeCredentials($new);
-        } finally {
-            if ($lock!==null) {
-                flock($lock,LOCK_UN);
-                fclose($lock);
-            }
+        });
+    }
+
+    /** Capture all inputs together; callers recheck them under the write lock. */
+    public function publicationSettings(): array
+    {
+        return $this->withPublicationLock(fn()=>[
+            'profile'=>$this->profile()?->toArray(),
+            'credentials'=>$this->credentials(),
+            'sources'=>$this->sources(),
+        ]);
+    }
+
+    public function assertPublicationSettings(array $expected): void
+    {
+        if ($this->publicationSettings()!==$expected) {
+            throw new RuntimeException('As configurações mudaram durante a análise. Execute novamente.');
         }
     }
 
     private function mergeCredentials(array $new): void
     {
-        $merged=$this->credentials();
+        $merged=$this->storedCredentials();
+        // A disabled flag has no rollback value. Preserve only an already
+        // enabled legacy flag, and never create or expose it in this version.
+        if (($merged['KIMAI_WRITE_ENABLED']??null)!=='true')unset($merged['KIMAI_WRITE_ENABLED']);
         $previousEndpoint=$merged['KIMAI_BASE_URL']??null;
         foreach ($new as $key=>$value) {
             if ($value===null || $value==='')continue;
@@ -140,11 +186,14 @@ final class LocalStore
         // must never authorize another server with the same numeric user ID.
         $nextEndpoint=$merged['KIMAI_BASE_URL']??null;
         if ($nextEndpoint!==null &&
-            rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/') &&
-            PublicationGate::requiresLegacyCutover($this)) {
-            $this->write('cutover.json',[
-                'writer'=>'python','supervised_cutover_completed'=>false,
-            ]);
+            rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/')) {
+            if (PublicationGate::requiresLegacyCutover($this)) {
+                $this->write('cutover.json',[
+                    'writer'=>'python','supervised_cutover_completed'=>false,
+                ]);
+            }
+            // Never restore a previously enabled legacy flag for a different endpoint.
+            unset($merged['KIMAI_WRITE_ENABLED']);
         }
         $path=$this->path('secrets.enc');
         $tmp=$path.'.'.bin2hex(random_bytes(6)).'.tmp';
@@ -163,7 +212,13 @@ final class LocalStore
     /** Discard only the named secrets, using the same atomic encrypted store. */
     private function forgetCredentials(array $keys): void
     {
-        $credentials=$this->credentials();
+        $this->withPublicationLock(fn()=>$this->forgetStoredCredentials($keys));
+    }
+
+    private function forgetStoredCredentials(array $keys): void
+    {
+        $credentials=$this->storedCredentials();
+        if (($credentials['KIMAI_WRITE_ENABLED']??null)!=='true')unset($credentials['KIMAI_WRITE_ENABLED']);
         foreach ($keys as $key)unset($credentials[$key]);
         $path=$this->path('secrets.enc');
         $tmp=$path.'.'.bin2hex(random_bytes(6)).'.tmp';
@@ -210,6 +265,11 @@ final class LocalStore
     }
 
     public function setSources(array $sources): void
+    {
+        $this->withPublicationLock(fn()=>$this->mergeSources($sources));
+    }
+
+    private function mergeSources(array $sources): void
     {
         $initial=$this->sources();
         if (array_diff(array_keys($sources),array_keys($initial))!==[])throw new RuntimeException('Unknown source');

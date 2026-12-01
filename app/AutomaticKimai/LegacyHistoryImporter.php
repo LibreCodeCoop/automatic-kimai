@@ -97,7 +97,11 @@ final class LegacyHistoryImporter
                 'confirmed_rounded','superseded'
             ],true));
 
-        PublicationGate::beginLegacyMigration(new LocalStore($target));
+        // Re-import may advance the frozen history. A previously verified
+        // handoff cannot authorize writes against a changed snapshot.
+        (new LocalStore($target))->write('cutover.json',[
+            'writer'=>'python','supervised_cutover_completed'=>false,
+        ]);
         $ledger=new Ledger($target.'/ledger.sqlite3',$userId,$profileId);
         $ledger->close();
         $queue=new ReviewQueue($target.'/review_queue.sqlite3');

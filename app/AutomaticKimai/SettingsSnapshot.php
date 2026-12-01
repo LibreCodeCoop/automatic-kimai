@@ -140,6 +140,14 @@ final class SettingsSnapshot
 
     public static function restore(LocalStore $store,array $snapshot): void
     {
+        $store->withPublicationLock(function () use ($store,$snapshot) {
+            $store->registerFreshInstallation();
+            self::restoreLocked($store,$snapshot);
+        });
+    }
+
+    private static function restoreLocked(LocalStore $store,array $snapshot): void
+    {
         $profile=$snapshot['profile'];
         $credentials=$snapshot['credentials'];
         $sources=$snapshot['sources'];

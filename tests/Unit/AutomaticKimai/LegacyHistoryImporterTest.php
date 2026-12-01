@@ -109,8 +109,16 @@ final class LegacyHistoryImporterTest extends TestCase
         self::assertSame($hashes,array_map('hash_file',
             array_fill(0,count($files),'sha256'),$files));
 
+        // A repeated import requires a new handoff even if the copied
+        // rows are identical: the old source may have resumed publication.
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $store->write('cutover.json',[
+            'writer'=>'php','supervised_cutover_completed'=>true,
+            'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+        ]);
         $second=$importer->import($this->legacy,$this->target,1,'worker');
         self::assertSame(0,array_sum($second['newly_imported']));
+        self::assertFalse($store->read('cutover.json')['supervised_cutover_completed']);
         $db=$this->open($this->target.'/ledger.sqlite3');
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM sessions')->fetchColumn());
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM intents')->fetchColumn());

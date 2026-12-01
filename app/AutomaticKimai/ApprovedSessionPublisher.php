@@ -13,12 +13,20 @@ use Throwable;
  */
 final class ApprovedSessionPublisher
 {
+    private readonly LocalStore $store;
+
     public function __construct(
         private readonly KimaiClient $api,
         private readonly Profile $profile,
         private readonly string $queueFile,
         private readonly string $ledgerFile,
-    ) {}
+        ?LocalStore $store=null,
+    ) {
+        $this->store=$store??new LocalStore(dirname($ledgerFile));
+        if ($store!==null && $store->ledgerFile()!==$ledgerFile) {
+            throw new RuntimeException('Publisher ledger does not belong to local store');
+        }
+    }
 
     /**
      * $apply must only be true after an explicit approved-publication request.
@@ -26,11 +34,10 @@ final class ApprovedSessionPublisher
      */
     public function run(bool $apply=false): array
     {
-        $lock=$this->lock();
-        try {
+        return $this->store->withPublicationLock(function () use ($apply) {
             $user=$this->identity();
             if ($apply)PublicationGate::assertManualReady(
-                new LocalStore(dirname($this->ledgerFile)),$this->profile,$user);
+                $this->store,$this->profile,$user);
             $queue=new ReviewQueue($this->queueFile);
             $ledger=new Ledger($this->ledgerFile,$user,$this->profile->get('profile_id'));
             try {
@@ -125,7 +132,7 @@ final class ApprovedSessionPublisher
             } finally {
                 $queue->close();$ledger->close();
             }
-        } finally {$this->unlock($lock);}
+        });
     }
 
     /**
@@ -134,8 +141,7 @@ final class ApprovedSessionPublisher
      */
     public function reconcileUnknown(): array
     {
-        $lock=$this->lock();
-        try {
+        return $this->store->withPublicationLock(function () {
             $user=$this->identity();
             $queue=new ReviewQueue($this->queueFile);
             $ledger=new Ledger($this->ledgerFile,$user,$this->profile->get('profile_id'));
@@ -224,7 +230,7 @@ final class ApprovedSessionPublisher
                 }
                 return ['mode'=>'get_only','remote_writes'=>0,'results'=>$results];
             } finally {$queue->close();$ledger->close();}
-        } finally {$this->unlock($lock);}
+        });
     }
 
     private function identity(): int
@@ -235,25 +241,5 @@ final class ApprovedSessionPublisher
             throw new RuntimeException('Kimai user identity/timezone mismatch');
         }
         return $me['id'];
-    }
-
-    private function lock(): mixed
-    {
-        $path=dirname($this->ledgerFile).'/daily.lock';
-        if (is_link($path))throw new RuntimeException('Symlinked publication lock forbidden');
-        $fd=fopen($path,'c');
-        if ($fd===false)throw new RuntimeException('Cannot lock publisher');
-        chmod($path,0600);
-        if (!flock($fd,LOCK_EX|LOCK_NB)) {
-            fclose($fd);
-            throw new RuntimeException('Another sync/review is running');
-        }
-        return $fd;
-    }
-
-    private function unlock(mixed $fd): void
-    {
-        flock($fd,LOCK_UN);
-        fclose($fd);
     }
 }

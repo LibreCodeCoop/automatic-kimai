@@ -26,7 +26,36 @@ final class PublicationGate
         if ($userId<1)throw new RuntimeException('Invalid Kimai identity');
         if (self::requiresLegacyCutover($store)) {
             self::assertLegacyCutoverReady($store,$profile,$userId);
+        } elseif (!self::hasNativeOrigin($store)) {
+            throw new RuntimeException('Confirme a origem desta instalação em Informar horas antes de publicar. Se utilizava o publicador Python, conclua a migração.');
         }
+    }
+
+    public static function hasNativeOrigin(LocalStore $store): bool
+    {
+        $origin=$store->read('installation-origin.json');
+        return ($origin['origin']??null)==='native' &&
+            in_array($origin['basis']??null,['fresh_setup','operator_confirmation'],true);
+    }
+
+    public static function needsNativeConfirmation(LocalStore $store): bool
+    {
+        return !self::requiresLegacyCutover($store) && !self::hasNativeOrigin($store);
+    }
+
+    /** A pre-upgrade profile with no provenance is never silently promoted. */
+    public static function confirmNativeOrigin(LocalStore $store): void
+    {
+        $store->withPublicationLock(function () use ($store) {
+            if (self::requiresLegacyCutover($store)) {
+                throw new RuntimeException('Esta instalação possui histórico legado; conclua a migração.');
+            }
+            if (!self::hasNativeOrigin($store)) {
+                $store->write('installation-origin.json',[
+                    'origin'=>'native','basis'=>'operator_confirmation',
+                ]);
+            }
+        });
     }
 
     /** Fresh PHP profiles never need a fabricated Python migration record. */

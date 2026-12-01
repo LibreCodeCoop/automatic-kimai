@@ -4,6 +4,10 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\AutomaticKimai\LocalStore;
+use App\AutomaticKimai\ActivityWatchClient;
+use App\AutomaticKimai\KimaiClient;
+use App\AutomaticKimai\PublicationGate;
+use App\AutomaticKimai\SyncEngine;
 use App\AutomaticKimai\Profile;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -100,6 +104,8 @@ final class ManualPublicationTest extends TestCase
         self::assertSame('false',$this->store->credentials()['KIMAI_AUTO_PREVIEW_OPT_IN']);
         self::assertFalse($this->store->profile()->allowsAutomaticPublication());
         self::assertFileDoesNotExist($this->store->root().'/cutover.json');
+        self::assertTrue(PublicationGate::hasNativeOrigin($this->store));
+        $this->get('http://localhost/?view=manual')->assertOk()->assertDontSee('Confirmação única após a atualização');
         $entry=$this->entry();
         $this->post('http://localhost/manual',array_replace($entry,['confirmed'=>0]))
             ->assertSessionHasErrors('confirmed');
@@ -128,10 +134,139 @@ final class ManualPublicationTest extends TestCase
         self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
     }
 
+    public function test_pre_upgrade_shadow_cannot_publish_until_origin_is_confirmed(): void
+    {
+        // Reproduce the previous desktop/shadow initializer: valid profile and
+        // encrypted credentials, no cutover record and no imported history.
+        $this->connect();
+        unlink($this->store->root().'/installation-origin.json');
+        $old=array_replace($this->store->credentials(),[
+            'KIMAI_WRITE_ENABLED'=>'false','KIMAI_MANUAL_PREVIEW_ENABLED'=>'false',
+        ]);
+        file_put_contents($this->store->root().'/secrets.enc',
+            Crypt::encryptString(json_encode($old,JSON_THROW_ON_ERROR)));
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        self::assertSame(0,$this->state()['post_count']);
+        $this->connect(); // Re-saving an old profile is not a fresh installation.
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        $snapshot=\App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true);
+        \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        $this->get('http://localhost/?view=manual')->assertOk()
+            ->assertSee('Confirmação única após a atualização');
+        $this->post('http://localhost/manual/confirm-native-installation',[
+            'native_installation_confirmed'=>0,
+        ])->assertSessionHasErrors('native_installation_confirmed');
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        $this->post('http://localhost/manual/confirm-native-installation',[
+            'native_installation_confirmed'=>1,
+        ])->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+        self::assertTrue(PublicationGate::hasNativeOrigin($this->store));
+        self::assertSame(0,$this->state()['post_count']);
+        $this->post('http://localhost/manual',$this->entry())
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+        self::assertSame(1,$this->state()['post_count']);
+    }
+
+    public function test_existing_enabled_flag_is_preserved_only_as_inert_rollback_metadata(): void
+    {
+        $this->connect();
+        $this->store->write('cutover.json',[
+            'writer'=>'php','supervised_cutover_completed'=>true,
+            'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+            'verified_user_id'=>1,'profile_id'=>'test-worker',
+            'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+        ]);
+        $path=$this->store->root().'/secrets.enc';
+        file_put_contents($path,Crypt::encryptString(json_encode(array_replace(
+            $this->store->credentials(),['KIMAI_WRITE_ENABLED'=>'true']
+        ),JSON_THROW_ON_ERROR)));
+        $this->store->saveCredentials(['GITHUB_TOKEN'=>'fixture-github-token']);
+        $this->store->disconnectGitHub();
+        $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+        self::assertSame('true',$stored['KIMAI_WRITE_ENABLED']);
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$this->store->credentials());
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',
+            \App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true)['credentials']);
+        $this->connect(str_replace('127.0.0.1','localhost',$this->url));
+        $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
+        self::assertFalse($this->store->read('cutover.json')['supervised_cutover_completed']);
+    }
+
+    public function test_automatic_cycle_aborts_if_setup_revokes_consent_before_write_lock(): void
+    {
+        $this->connect();
+        $profile=new Profile(array_replace($this->store->profile()->toArray(),[
+            'sync_mode'=>'preview_nonbillable','allow_auto_nonbillable_preview'=>true,
+        ]));
+        $this->store->saveProfile($profile);
+        $this->store->saveCredentials(['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true']);
+        $attempts=0;$settingsChanged=false;
+        $api=new KimaiClient($this->url,$this->token,
+            function ($method,$path,$params,$payload) use (&$attempts,&$settingsChanged,$profile) {
+                if ($method!=='GET') {
+                    $attempts++;
+                    throw new RuntimeException('Unexpected mutation');
+                }
+                if ($path==='/timesheets'&&!$settingsChanged) {
+                    // Simulate a different request saving a complete setup
+                    // while the automatic cycle is awaiting remote GET data.
+                    $other=new LocalStore($this->store->root());
+                    $other->withPublicationLock(function () use ($other,$profile) {
+                        $other->saveCredentials(['KIMAI_AUTO_PREVIEW_OPT_IN'=>'false']);
+                        $other->saveProfile(new Profile(array_replace($profile->toArray(),[
+                            'sync_mode'=>'review_only','allow_auto_nonbillable_preview'=>false,
+                        ])));
+                    });
+                    $settingsChanged=true;
+                }
+                return ['status'=>200,'body'=>match($path) {
+                    '/users/me'=>['id'=>1,'timezone'=>'America/Sao_Paulo'],
+                    '/customers'=>[['id'=>2,'name'=>'Fixture','visible'=>true]],
+                    '/projects'=>[['id'=>41,'customer'=>2,'visible'=>true]],
+                    '/activities'=>[['id'=>25,'project'=>41,'visible'=>true]],
+                    '/timesheets'=>[],
+                    default=>throw new RuntimeException('Unexpected GET'),
+                }];
+            });
+        $watcher=new ActivityWatchClient('http://127.0.0.1:5600',static fn()=>[]);
+        try {
+            (new SyncEngine($this->store,$watcher,null,$api))->run(true);
+            self::fail('Stale automatic consent accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('configurações mudaram',$e->getMessage());
+        }
+        self::assertTrue($settingsChanged);
+        self::assertSame(0,$attempts);
+        self::assertFileDoesNotExist($this->store->ledgerFile());
+        self::assertSame('false',$this->store->credentials()['KIMAI_AUTO_PREVIEW_OPT_IN']);
+    }
+
+    public function test_settings_mutations_cannot_interleave_with_publication(): void
+    {
+        $this->connect();
+        $other=new LocalStore($this->store->root());
+        $this->store->withPublicationLock(function () use ($other) {
+            try {
+                $other->saveCredentials(['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true']);
+                self::fail('Settings mutation bypassed publication lock');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('reconciliation',$e->getMessage());
+            }
+            self::assertSame('false',$this->store->credentials()['KIMAI_AUTO_PREVIEW_OPT_IN']);
+        });
+        $other->saveCredentials(['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true']);
+        self::assertSame('true',$this->store->credentials()['KIMAI_AUTO_PREVIEW_OPT_IN']);
+    }
+
     public function test_pending_legacy_cutover_blocks_manual_publication(): void
     {
         $this->connect();
         \App\AutomaticKimai\PublicationGate::beginLegacyMigration($this->store);
+        $this->post('http://localhost/manual/confirm-native-installation',[
+            'native_installation_confirmed'=>1,
+        ])->assertSessionHasErrors('manual');
         $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
         self::assertSame(0,$this->state()['post_count']);
     }

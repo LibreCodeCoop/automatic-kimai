@@ -52,6 +52,7 @@ final class PublicationGateTest extends TestCase
 
     public function test_fresh_profile_can_publish_confirmed_manual_hours_without_cutover(): void
     {
+        $this->store->registerFreshInstallation();
         PublicationGate::assertManualReady($this->store,$this->profile(false),1);
         self::assertFileDoesNotExist($this->store->root().'/cutover.json');
         self::assertFileDoesNotExist($this->store->ledgerFile());
@@ -59,6 +60,7 @@ final class PublicationGateTest extends TestCase
 
     public function test_fresh_profile_can_publish_automatically_only_with_explicit_consent(): void
     {
+        $this->store->registerFreshInstallation();
         PublicationGate::assertReady($this->store,$this->profile(),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'],1);
         foreach ([
             [$this->profile(false),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true']],
@@ -123,6 +125,25 @@ final class PublicationGateTest extends TestCase
         self::assertFileDoesNotExist($this->store->root().'/cutover.json');
         $this->expectException(RuntimeException::class);
         PublicationGate::assertReady($this->store,$this->profile(),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'],1);
+    }
+
+    public function test_unknown_existing_profile_needs_explicit_confirmation(): void
+    {
+        $this->store->saveProfile($this->profile(false));
+        $this->store->registerFreshInstallation();
+        self::assertTrue(PublicationGate::needsNativeConfirmation($this->store));
+        $this->expectException(RuntimeException::class);
+        PublicationGate::assertManualReady($this->store,$this->profile(false),1);
+    }
+
+    public function test_confirmed_native_origin_does_not_override_detected_legacy_history(): void
+    {
+        PublicationGate::confirmNativeOrigin($this->store);
+        PublicationGate::assertManualReady($this->store,$this->profile(false),1);
+        PublicationGate::beginLegacyMigration($this->store);
+        self::assertFalse(PublicationGate::needsNativeConfirmation($this->store));
+        $this->expectException(RuntimeException::class);
+        PublicationGate::assertManualReady($this->store,$this->profile(false),1);
     }
 
     public function test_operator_handoff_check_never_accepts_missing_cutover(): void

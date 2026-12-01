@@ -78,15 +78,25 @@ deve substituir outro publicador sem um corte operacional verificado.
 
 ### Atualização de instalações legadas
 
-Antes de atualizar uma instalação de avaliação que compartilhava a conta com
-o publicador Python, desative o publicador antigo e reconcilie seus registros.
-Instalações antigas sem marcador nem histórico importado não podem ser
-identificadas de forma confiável como migrações. A troca do endereço do Kimai
-invalida a autorização de migração existente. Não copie essa autorização para
-outro servidor.
+Instalações novas não precisam de nenhuma autorização de migração. Ao
+configurar a conta pela primeira vez, o aplicativo registra a origem local
+da instalação automaticamente. Uma restauração em um dispositivo novo
+também registra essa origem, sem copiar a autorização de outro dispositivo.
 
-Se for necessário retornar a uma versão anterior à remoção da flag de escrita,
-a versão antiga poderá bloquear publicações. Restaure um backup compatível do
-perfil e das credenciais **somente após** verificar que não há outro publicador
-ativo e reconciliar os lançamentos feitos desde o backup. Nunca reative um
-publicador antigo apenas para contornar o bloqueio.
+Após atualizar uma instalação antiga sem origem conhecida, abra **Informar
+horas**. Confirme uma única vez que a instalação e a conta não dependem do
+publicador Python. Se você usou o publicador antigo ou não souber se ele
+continua ativo, solicite ao responsável pela implantação a verificação,
+desativação e reconciliação antes de publicar. A presença de histórico
+importado ou de um marcador de migração exige a reconciliação, mesmo após
+uma confirmação de origem. A troca de endereço do Kimai e a reimportação
+do histórico invalidam a autorização de migração.
+
+A antiga flag de escrita não é mais uma configuração funcional. Um valor
+já habilitado pode permanecer exclusivamente dentro do arquivo de
+credenciais criptografado para permitir rollback compatível, sem ser
+consultado pela aplicação atual ou sincronizado com outros computadores.
+Uma alteração de endereço remove essa compatibilidade. Antes de retornar a
+uma versão anterior, verifique a exclusividade do publicador e reconcilie os
+lançamentos feitos desde o backup. Nunca reative um publicador antigo para
+contornar um bloqueio.
