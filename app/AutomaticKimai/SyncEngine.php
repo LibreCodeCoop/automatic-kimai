@@ -508,7 +508,7 @@ final class SyncEngine
                                 $reviewEvidenceByDay[$day]=$olderWarning?[]:$olderEvents;
                             }
                         }
-                        $finalize=function () use (
+                        $finalize=function (?string $telegramUnavailable=null) use (
                             &$report,$sources,$profile,$clock,$coverage,$calendar,$coverageRemote,
                             $queue,$reviewEvidenceByDay,$allRemote,$remoteDates
                         ) {
@@ -518,7 +518,17 @@ final class SyncEngine
                             // and queue assessment have been published.
                             $telegram=[];
                             if (isset($sources['telegram'])) {
-                                [$report['sources']['telegram'],$telegram]=$this->telegramContext($profile,$clock);
+                                if ($telegramUnavailable===null) {
+                                    [$report['sources']['telegram'],$telegram]=$this->telegramContext($profile,$clock);
+                                } else {
+                                    // A busy optional source cannot erase the
+                                    // report of already committed Kimai writes.
+                                    $report['sources']['telegram']=[
+                                        'status'=>'needs_collection','reason'=>$telegramUnavailable,
+                                        'matched_dialogs'=>0,'read_position_advances'=>0,
+                                        'partial_round'=>false,'eligible_for_auto_publication'=>false,
+                                    ];
+                                }
                             }
                             $anchors=$this->actionAnchors($profile,$report['sources'],$telegram);
                             foreach ($report['days'] as &$dayReport) {
@@ -571,7 +581,18 @@ final class SyncEngine
                         // A disabled optional source must not make the
                         // independent analysis depend on its state lock.
                         if (isset($sources['telegram'])) {
-                            $this->store->withTelegramStateLock($finalize);
+                            $entered=false;
+                            try {
+                                $this->store->withTelegramStateLock(function () use ($finalize,&$entered) {
+                                    $entered=true;
+                                    $finalize();
+                                });
+                            } catch (Throwable $e) {
+                                // Only retry when lock acquisition failed,
+                                // not when finalization has already begun.
+                                if ($entered)throw $e;
+                                $finalize($e instanceof MonitoringJobBusy?'state_lock_busy':'state_lock_unavailable');
+                            }
                         } else {
                             $finalize();
                         }

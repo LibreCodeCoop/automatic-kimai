@@ -213,7 +213,13 @@ final class TelegramWebLogin
      */
     public function disconnect(?object $client=null): array
     {
-        TelegramScanState::clear($this->store,true);
+        // Try to save opt-out first, but a local storage error or busy
+        // collector must not prevent revocation of the remote session.
+        try {$this->store->setSources(['telegram'=>false]);}
+        catch (\Throwable) {
+            // Retry local retirement after remote logout; never claim
+            // successful disconnect if that final cleanup cannot complete.
+        }
         $worker=$this->readWorkerState();
         if ($client===null && $worker!==null && self::activeWorker($worker)) {
             throw new RuntimeException('Há uma autenticação Telegram em andamento');
@@ -235,6 +241,7 @@ final class TelegramWebLogin
                 umask($old);
             }
         }
+        TelegramScanState::clear($this->store,true);
         $this->store->write('telegram-login-state.json',[]);
         $profile=$this->store->profile();
         if ($profile!==null) {

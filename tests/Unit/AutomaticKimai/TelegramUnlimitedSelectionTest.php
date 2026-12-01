@@ -211,6 +211,60 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         self::assertSame([],$this->store->read('telegram_scan_cursor.json'));
     }
 
+    public function test_logout_supersedes_invalid_scope_journal_and_revokes_session(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'old session'],[],[]);
+        $this->store->write('telegram_scope_transition.json',['invalid'=>true]);
+        $client=new class($this->store) {
+            public bool $loggedOut=false;
+            public function __construct(private LocalStore $store) {}
+            public function logout(): void
+            {
+                if ($this->store->sources()['telegram'])throw new RuntimeException('Opt-out was not persisted');
+                $this->loggedOut=true;
+            }
+        };
+        self::assertSame(['status'=>'disconnected','enabled'=>false],
+            (new \App\AutomaticKimai\TelegramWebLogin($this->store))->disconnect($client));
+        self::assertTrue($client->loggedOut);
+        self::assertFalse($this->store->sources()['telegram']);
+        self::assertSame([], $this->store->read('telegram_scope_transition.json'));
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+        self::assertSame([],$this->store->profile()->get('work_messenger_dialog_ids'));
+    }
+
+    public function test_logout_revokes_remote_even_if_local_cache_cleanup_fails(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'old session'],[],[]);
+        if (DIRECTORY_SEPARATOR!=='/')self::markTestSkipped('POSIX symlink fixture');
+        // The store must reject a linked projection without touching its target.
+        $blocked=$this->dir.'/telegram_scoped_history.json';
+        $other=$this->dir.'/unrelated.json';
+        file_put_contents($other,'unrelated');
+        unlink($blocked);
+        symlink($other,$blocked);
+        $client=new class {
+            public int $calls=0;
+            public function logout(): void {$this->calls++;}
+        };
+        try {
+            try {
+                (new \App\AutomaticKimai\TelegramWebLogin($this->store))->disconnect($client);
+                self::fail('Local cleanup failure was reported as successful');
+            } catch (\Throwable $e) {
+                self::assertNotInstanceOf(\PHPUnit\Framework\AssertionFailedError::class,$e);
+                self::assertSame(1,$client->calls);
+                self::assertFalse($this->store->sources()['telegram']);
+            }
+        } finally {unlink($blocked);}
+        self::assertSame('unrelated',file_get_contents($other));
+        // The next explicit logout recovers the partial local cleanup.
+        self::assertSame(['status'=>'disconnected','enabled'=>false],
+            (new \App\AutomaticKimai\TelegramWebLogin($this->store))->disconnect($client));
+        self::assertSame(2,$client->calls);
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+    }
+
     public function test_label_only_scan_cannot_commit_after_disconnect_and_reconnect_with_same_labels(): void
     {
         $profile=new Profile(array_replace($this->store->profile()->toArray(),[

@@ -43,6 +43,18 @@ final class TelegramScanState
     public static function changeScope(LocalStore $store,string $name,array $before,
                                        array $after,callable $write): void
     {
+        // Explicit opt-out supersedes a pending (even invalid) transition.
+        // Save the disabled source before trying to retire derived metadata.
+        if ($name==='sources.json'&&$before['telegram']&&!$after['telegram']) {
+            // Do not replace an existing journal until opt-out is saved.
+            // If cache retirement fails, disabled consent (or the existing
+            // journal) still prevents reuse. Re-enabling retires the cache
+            // through the ordinary scope-change path.
+            $write();
+            self::retire($store);
+            $store->write(self::TRANSITION,[]);
+            return;
+        }
         self::recoverScope($store);
         if ($before===$after) {
             $write();
@@ -236,10 +248,15 @@ final class TelegramScanState
     {
         // Settings take the publication lock before the state lock when both
         // are needed. Never acquire a publication lock while holding this one.
-        if ($disable)$store->setSources(['telegram'=>false]);
-        $store->withTelegramStateLock(function () use ($store) {
-            self::recoverScope($store);
+        if ($disable&&$store->sources()['telegram'])$store->setSources(['telegram'=>false]);
+        $store->withTelegramStateLock(function () use ($store,$disable) {
+            if ($disable&&$store->sources()['telegram']) {
+                throw new RuntimeException('Telegram was enabled during disconnect; retry logout');
+            }
+            // Explicit cache retirement supersedes any interrupted scope
+            // transition. Do not require its successful replay before clearing.
             self::retire($store);
+            $store->write(self::TRANSITION,[]);
         });
     }
 }

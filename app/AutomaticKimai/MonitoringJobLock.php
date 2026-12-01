@@ -19,7 +19,7 @@ final class MonitoringJobLock
         try {
             $deadline=hrtime(true)+$waitMilliseconds*1_000_000;
             while (!flock($file,LOCK_EX|LOCK_NB)) {
-                if (hrtime(true)>=$deadline)throw new RuntimeException('Monitoring job already running');
+                if (hrtime(true)>=$deadline)throw new MonitoringJobBusy('Monitoring job already running');
                 usleep(20_000);
             }
             return $work();

@@ -168,7 +168,7 @@ final class TelegramController extends Controller
             return self::noCache($login->disconnect());
         } catch(Throwable) {
             return self::noCache(['status'=>'error',
-                'message'=>'Não foi possível encerrar a sessão no Telegram. A análise local foi suspensa.'],503);
+                'message'=>'Não foi possível concluir a desconexão do Telegram. Verifique a sessão e a coleta local antes de tentar novamente.'],503);
         }
     }
 

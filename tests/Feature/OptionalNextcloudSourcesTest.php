@@ -297,6 +297,81 @@ final class OptionalNextcloudSourcesTest extends TestCase
         });
     }
 
+    public function test_busy_telegram_does_not_erase_report_after_confirmed_kimai_write(): void
+    {
+        // The companion PR removes the old writer flag. This fixture works
+        // both before and after that independently mergeable change.
+        $nativeGate=method_exists($this->local,'registerFreshInstallation');
+        if ($nativeGate)$this->local->registerFreshInstallation();
+        [$seed,$at]=$this->seedTelegramContext();
+        $profile=new Profile(array_replace($seed->toArray(),[
+            'sync_mode'=>'preview_nonbillable','allow_auto_nonbillable_preview'=>true,'lookback_days'=>1,
+        ]));
+        $this->local->saveProfile($profile);
+        $credentials=[
+            'KIMAI_BASE_URL'=>'https://kimai.example.org','KIMAI_API_TOKEN'=>'fixture-token',
+            'KIMAI_AUTO_PREVIEW_OPT_IN'=>'true',
+        ];
+        if (!$nativeGate) {
+            $credentials['KIMAI_WRITE_ENABLED']='true';
+            $this->local->write('cutover.json',[
+                'writer'=>'php','supervised_cutover_completed'=>true,
+                'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+                'verified_user_id'=>1,'profile_id'=>$profile->get('profile_id'),
+                'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+            ]);
+        }
+        $this->local->saveCredentials($credentials);
+        $day=$at->format('Y-m-d');
+        $this->local->write('aw_sanitized_'.$day.'.json',[
+            'local_date'=>$day,'events'=>[[
+                'start'=>$day.'T09:00:00-03:00','end'=>$day.'T10:00:00-03:00',
+                'url_kind'=>'github','afk'=>false,'idle_status_known'=>true,'private'=>false,
+            ]],
+        ]);
+        $this->local->write('review.json',['days'=>[],'old_report'=>true]);
+        $rows=[];$posts=0;$lock=null;
+        $api=new \App\AutomaticKimai\KimaiClient('https://kimai.example.org','fixture-token',
+            function ($method,$path,$params,$payload) use (&$rows,&$posts,&$lock) {
+                if ($method==='POST'&&$path==='/timesheets') {
+                    $posts++;
+                    $rows[]=array_replace($payload,[
+                        'id'=>555,'user'=>1,'begin'=>$payload['begin'].'-03:00',
+                        'end'=>$payload['end'].'-03:00','duration'=>3600,
+                        'billable'=>false,'exported'=>false,
+                    ]);
+                    // Telegram was available at the start of the cycle.
+                    // Contend only after Kimai has accepted the write.
+                    $lock=fopen($this->local->root().'/monitor-telegram-state.lock','c');
+                    self::assertTrue(flock($lock,LOCK_EX|LOCK_NB));
+                    return ['status'=>201,'body'=>['id'=>555]];
+                }
+                self::assertSame('GET',$method);
+                return ['status'=>200,'body'=>match($path) {
+                    '/users/me'=>['id'=>1,'timezone'=>'America/Sao_Paulo'],
+                    '/customers'=>[['id'=>2,'name'=>'Fixture','visible'=>true]],
+                    '/projects'=>[['id'=>41,'customer'=>2,'visible'=>true]],
+                    '/activities'=>[['id'=>25,'project'=>41,'visible'=>true]],
+                    '/timesheets'=>$rows,
+                    default=>throw new \RuntimeException('Unexpected GET'),
+                }];
+            });
+        $watcher=new \App\AutomaticKimai\ActivityWatchClient('http://127.0.0.1:5600',static fn()=>[]);
+        try {
+            $status=(new SyncEngine($this->local,$watcher,null,$api))->run(true,false,$at);
+            self::assertSame(1,$posts);
+            self::assertSame(1,$status['remote_writes']);
+            self::assertSame('success',$status['result']);
+            $report=$this->local->report();
+            self::assertArrayNotHasKey('old_report',$report);
+            self::assertSame('state_lock_busy',$report['sources']['telegram']['reason']);
+            self::assertSame(0,$report['sources']['telegram']['matched_dialogs']);
+            self::assertSame('reconciled',$report['days'][0]['sessions'][0]['result']['status']);
+        } finally {
+            if (is_resource($lock)) {flock($lock,LOCK_UN);fclose($lock);}
+        }
+    }
+
     public function test_unattended_cycle_does_not_publish_stale_telegram_context_after_revocation(): void
     {
         $profile=new Profile([
