@@ -47,13 +47,17 @@ substituem essas tarefas. Os ciclos PHP compartilham bloqueios locais por
 tarefa para evitar concorrência. Pause ou encerre os serviços externos
 no gerenciador do sistema se necessário. O coletor de metadados de áudio PipeWire continua separado.
 
-A coleta do Telegram grava histórico, progresso e cursor juntos em um único
-snapshot local. Os arquivos anteriores são lidos ao atualizar; não são
-atualizados em paralelo. Ao retornar a uma versão anterior, o contexto
-local do Telegram poderá precisar ser coletado novamente. Ao atualizar
-novamente, alterações ou limpeza feitas nos arquivos antigos invalidam
-a cópia combinada anterior. Desconectar a conta limpa ambos os formatos
-e invalida coletas iniciadas antes da desconexão. Não execute versões
+A coleta do Telegram grava histórico, progresso e cursor juntos em um
+snapshot local. As cópias compatíveis com versões anteriores são atualizadas
+depois do snapshot, com recuperação automática se uma interrupção ocorrer
+durante a atualização. Alterações de consentimento ou da seleção invalidam
+as coletas em andamento; desconectar limpa os dois formatos. Arquivos
+temporários abandonados são removidos na recuperação ou na desconexão.
+
+Antes de retornar a uma versão anterior, encerre a versão atual normalmente.
+Se houve interrupção durante uma gravação, abra a versão atual novamente
+para concluir a recuperação antes do rollback. Versões antigas não possuem
+a mesma garantia de atomicidade entre os três arquivos. Não execute versões
 diferentes simultaneamente no mesmo diretório de dados.
 
 

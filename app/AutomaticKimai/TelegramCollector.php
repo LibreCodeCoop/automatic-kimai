@@ -37,18 +37,22 @@ final class TelegramCollector
 
     private function scanLocked(?object $client,?DateTimeImmutable $now): array
     {
-        $generation=TelegramScanState::generation($this->store);
-        $profile=$this->store->profile();
-        if (!$profile)throw new RuntimeException('Configure individual Kimai profile first');
-        if (!$this->store->sources()['telegram']) {
-            throw new RuntimeException('Telegram must be explicitly opted in');
-        }
-        $labels=$profile->get('work_messenger_labels');
-        $ids=$profile->get('work_messenger_dialog_ids');
-        if ($labels===[] && $ids===[]) {
-            throw new InvalidArgumentException('Approved Telegram work groups missing');
-        }
-        $creds=$this->store->credentials();
+        [$generation,$profile,$labels,$ids,$creds,$localState]=$this->store->withTelegramStateLock(function () {
+            $localState=TelegramScanState::read($this->store);
+            $generation=TelegramScanState::generation($this->store);
+            $profile=$this->store->profile();
+            if (!$profile)throw new RuntimeException('Configure individual Kimai profile first');
+            if (!$this->store->sources()['telegram']) {
+                throw new RuntimeException('Telegram must be explicitly opted in');
+            }
+            $labels=$profile->get('work_messenger_labels');
+            $ids=$profile->get('work_messenger_dialog_ids');
+            if ($labels===[] && $ids===[]) {
+                throw new InvalidArgumentException('Approved Telegram work groups missing');
+            }
+            $creds=$this->store->credentials();
+            return [$generation,$profile,$labels,$ids,$creds,$localState];
+        });
         $owned=$client===null;
         if ($owned) {
             if (!isset($creds['TELEGRAM_API_ID'],$creds['TELEGRAM_API_HASH'])) {
@@ -62,7 +66,6 @@ final class TelegramCollector
         }
         try {
             $now??=new DateTimeImmutable();
-            $localState=TelegramScanState::read($this->store);
             $prior=$localState['history'];
             $nextState=null;$account=null;
             if ($ids!==[]) {

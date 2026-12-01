@@ -274,6 +274,114 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         self::assertStringNotContainsString('combined account',file_get_contents($this->dir.'/'.TelegramScanState::FILE));
     }
 
+    public function test_settings_writers_share_scan_commit_lock_and_rotate_generation(): void
+    {
+        $other=new LocalStore($this->dir);
+        $generation=TelegramScanState::generation($this->store);
+        $this->store->withTelegramStateLock(function () use ($other,$generation) {
+            try {
+                $other->setSources(['telegram'=>false]);
+                self::fail('Consent changed inside scan publication');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('already running',$e->getMessage());
+            }
+            self::assertTrue($this->store->sources()['telegram']);
+            self::assertSame($generation,TelegramScanState::generation($this->store));
+        });
+        $other->setSources(['telegram'=>false]);
+        $other->setSources(['telegram'=>true]);
+        self::assertNotSame($generation,TelegramScanState::generation($this->store));
+        $generation=TelegramScanState::generation($this->store);
+        $other->saveProfile(new Profile(array_replace($other->profile()->toArray(),[
+            'work_messenger_labels'=>['Different group'],
+        ])));
+        self::assertNotSame($generation,TelegramScanState::generation($this->store));
+        $generation=TelegramScanState::generation($this->store);
+        $other->write('telegram_selected_account.json',['account_id'=>999]);
+        self::assertNotSame($generation,TelegramScanState::generation($this->store));
+    }
+
+    public function test_scope_change_discards_previous_snapshot_before_next_collection(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'old selection'],['progress'=>1],['cursor'=>1]);
+        $this->store->setSources(['telegram'=>false]);
+        $this->store->setSources(['telegram'=>true]);
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+        self::assertSame([],$this->store->read('telegram_scoped_history.json'));
+    }
+
+    public function test_interrupted_projection_recovers_latest_snapshot_for_downgrade(): void
+    {
+        $files=['history'=>'telegram_scoped_history.json','progress'=>'telegram_read_progress.json',
+            'cursor'=>'telegram_scan_cursor.json'];
+        TelegramScanState::commit($this->store,['old'=>1],['old'=>2],['old'=>3]);
+        $before=[];
+        foreach ($files as $key=>$name)$before[$key]=$this->store->read($name);
+        $new=['history'=>['new'=>1],'progress'=>['new'=>2],'cursor'=>['new'=>3]];
+        TelegramScanState::commit($this->store,$new['history'],$new['progress'],$new['cursor']);
+        $state=$this->store->read(TelegramScanState::FILE);
+        // Simulate a kill after history was projected but before progress
+        // and cursor were written. The combined snapshot is already durable.
+        $state['projection_before']=array_map(
+            static fn($part)=>\App\AutomaticKimai\CanonicalJson::digest($part,false),$before);
+        $state['projection_clear']=false;
+        $this->store->write(TelegramScanState::FILE,$state);
+        $this->store->write($files['progress'],$before['progress']);
+        $this->store->write($files['cursor'],$before['cursor']);
+        self::assertSame($new,TelegramScanState::read($this->store));
+        foreach ($files as $key=>$name)self::assertSame($new[$key]['new'],$this->store->read($name)['new']);
+        self::assertArrayNotHasKey('projection_before',$this->store->read(TelegramScanState::FILE));
+    }
+
+    public function test_downgraded_logout_cannot_complete_an_interrupted_projection(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'old account'],[],[]);
+        $state=$this->store->read(TelegramScanState::FILE);
+        $empty=['history'=>[],'progress'=>[],'cursor'=>[]];
+        $state['projection_before']=array_map(
+            static fn($part)=>\App\AutomaticKimai\CanonicalJson::digest($part,false),$empty);
+        $state['projection_clear']=false;
+        $this->store->write(TelegramScanState::FILE,$state);
+        // The downgraded release has no generation invalidation mechanism.
+        $sources=$this->store->sources();
+        $sources['telegram']=false;
+        file_put_contents($this->dir.'/sources.json',json_encode($sources,JSON_THROW_ON_ERROR));
+        foreach (['telegram_scoped_history.json','telegram_read_progress.json','telegram_scan_cursor.json'] as $name) {
+            $this->store->write($name,[]);
+        }
+        self::assertSame($empty,TelegramScanState::read($this->store));
+        self::assertStringNotContainsString('old account',file_get_contents($this->dir.'/'.TelegramScanState::FILE));
+    }
+
+    public function test_interrupted_logout_and_abandoned_temps_are_cleaned_on_recovery(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'old account'],['private'=>2],['private'=>3]);
+        $this->store->setSources(['telegram'=>false]);
+        $empty=['history'=>[],'progress'=>[],'cursor'=>[]];
+        $this->store->write(TelegramScanState::FILE,$empty+[
+            'generation'=>TelegramScanState::generation($this->store),
+            'projection_id'=>null,'projection_before'=>[],
+            'projection_clear'=>true,
+            'legacy_digest'=>\App\AutomaticKimai\CanonicalJson::digest($empty,false),
+        ]);
+        $orphan=$this->dir.'/'.TelegramScanState::FILE.'.012345abcdef.tmp';
+        file_put_contents($orphan,'private interrupted snapshot');
+        $legacyOrphan=$this->dir.'/telegram_scoped_history.json.abcdef012345.tmp';
+        file_put_contents($legacyOrphan,'private interrupted legacy copy');
+        $unrelated=$this->dir.'/other.json.abcdef012345.tmp';
+        file_put_contents($unrelated,'other file');
+        // Even a corrupt compatibility file must not defeat logout cleanup.
+        file_put_contents($this->dir.'/telegram_scoped_history.json','{broken');
+        self::assertSame($empty,TelegramScanState::read($this->store));
+        foreach (['telegram_scoped_history.json','telegram_read_progress.json','telegram_scan_cursor.json'] as $name) {
+            self::assertSame([],$this->store->read($name));
+        }
+        self::assertFileDoesNotExist($orphan);
+        self::assertFileDoesNotExist($legacyOrphan);
+        self::assertFileExists($unrelated);
+        self::assertStringNotContainsString('old account',file_get_contents($this->dir.'/'.TelegramScanState::FILE));
+    }
+
     public function test_opt_out_stops_all_collection_without_network_access(): void
     {
         $client=$this->fake();
