@@ -31,7 +31,7 @@ final class ActivityWatchClient
         $this->request=$request;
     }
 
-    private function get(string $resource,array $query=[]): array
+    private function get(string $resource,array $query=[],int $timeout=12): array
     {
         if (!str_starts_with($resource,'/buckets/') || str_contains($resource,'..')) {
             throw new InvalidArgumentException('Invalid ActivityWatch route');
@@ -45,8 +45,8 @@ final class ActivityWatchClient
         $handle=curl_init($url);
         if ($handle===false) throw new RuntimeException('ActivityWatch unavailable');
         curl_setopt_array($handle,[
-            CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>3,
-            CURLOPT_TIMEOUT=>12,CURLOPT_FOLLOWLOCATION=>false,
+            CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>min(3,$timeout),
+            CURLOPT_TIMEOUT=>$timeout,CURLOPT_FOLLOWLOCATION=>false,
             CURLOPT_MAXREDIRS=>0,CURLOPT_PROXY=>'',CURLOPT_PROTOCOLS=>CURLPROTO_HTTP,
         ]);
         $body=curl_exec($handle);
@@ -64,6 +64,79 @@ final class ActivityWatchClient
     public function buckets(): array
     {
         return $this->get('/buckets/');
+    }
+
+    /**
+     * Check collector metadata only: no window titles, URLs or event payloads
+     * are returned to the tray. A server alone is not evidence of collection.
+     */
+    public function health(?DateTimeImmutable $now=null,?LocalStore $store=null): array
+    {
+        $now=$now??new DateTimeImmutable('now',new DateTimeZone('UTC'));
+        try {
+            $buckets=$this->get('/buckets/',[],2);
+        } catch (\Throwable) {
+            return ['state'=>'unavailable','window'=>false,'afk'=>false];
+        }
+        $fresh=['window'=>false,'afk'=>false];
+        try {$state=$store?->read('activitywatch_health_probe.json')??[];}
+        catch (\Throwable) {$state=[];}
+        $nextState=[];
+        $candidates=['window'=>[],'afk'=>[]];
+        foreach ($buckets as $name=>$bucket) {
+            if (!is_array($bucket))continue;
+            $key=match($bucket['type']??null) {
+                'currentwindow'=>'window','afkstatus'=>'afk',default=>null,
+            };
+            if ($key===null||!preg_match('/^[A-Za-z0-9_.-]{1,150}$/D',(string)$name)||
+                str_contains((string)$name,'..'))continue;
+            $candidates[$key][]=(string)$name;
+        }
+        foreach ($candidates as $key=>$names) {
+            if ($names===[])continue;
+            sort($names,SORT_STRING);
+            // Retain only a hash of the last successful bucket and a
+            // rotating position. This also handles independent rotations
+            // whose working window and AFK buckets have different offsets.
+            $previous=is_array($state[$key]??null)?$state[$key]:[];
+            $count=count($names);
+            $offset=is_int($previous['next']??null)?
+                max(0,$previous['next'])%$count:intdiv(max(0,$now->getTimestamp()),60)%$count;
+            $rotated=array_merge(array_slice($names,$offset),array_slice($names,0,$offset));
+            $preferred=[];
+            foreach ($names as $name) {
+                if (($previous['preferred']??null)===hash('sha256',$name))$preferred[]=$name;
+            }
+            $probe=array_slice(array_values(array_unique(array_merge($preferred,$rotated))),0,3);
+            $nextState[$key]=['next'=>($offset+1)%$count,'preferred'=>null];
+            foreach ($probe as $name) {
+                if ($fresh[$key])break;
+                // Some supported AW versions leave last_updated null even while
+                // collecting. Read at most one recent event per eligible bucket.
+                try {
+                    $rows=$this->get('/buckets/'.rawurlencode((string)$name).'/events',[
+                        'start'=>TimeMath::iso($now->modify('-10 minutes')),
+                        'end'=>TimeMath::iso($now->modify('+1 minute')),'limit'=>1,
+                    ],2);
+                    foreach ($rows as $event) {
+                        if (!is_array($event)||!is_string($event['timestamp']??null)||
+                            !is_numeric($event['duration']??null))continue;
+                        $age=$now->getTimestamp()-(new DateTimeImmutable($event['timestamp']))->getTimestamp();
+                        $endAge=$age-(float)$event['duration'];
+                        if ($age>=-60 && $endAge<=600 && (float)$event['duration']>=0) {
+                            $fresh[$key]=true;
+                            $nextState[$key]['preferred']=hash('sha256',$name);
+                            break;
+                        }
+                    }
+                } catch (\Throwable) {}
+            }
+        }
+        if ($store!==null) {
+            try {$store->write('activitywatch_health_probe.json',$nextState);}
+            catch (\Throwable) {} // Health remains useful if local storage is unavailable.
+        }
+        return ['state'=>$fresh['window']&&$fresh['afk']?'connected':'incomplete',...$fresh];
     }
 
     public function events(string $bucket,DateTimeImmutable $start,DateTimeImmutable $end): array

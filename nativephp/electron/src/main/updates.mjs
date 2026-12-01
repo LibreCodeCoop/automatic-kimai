@@ -133,6 +133,8 @@ export class DesktopUpdateManager {
         updater.on('error', () => {
             if (this.status.phase === 'downloading') {
                 this.change({ phase: 'error', mode: 'manual', message: 'Falha no download. Tente novamente ou use a página oficial.' });
+            } else if (this.status.phase === 'installing') {
+                this.installFailed();
             }
         });
     }
@@ -190,8 +192,20 @@ export class DesktopUpdateManager {
     restart() {
         if (!this.app.isPackaged || this.status.phase !== 'ready' || this.status.mode !== 'automatic') return false;
         this.change({ phase: 'installing', message: 'Reiniciando para instalar a atualização…' });
-        this.updater.quitAndInstall(false, true);
-        return true;
+        try {
+            // The monitor/tray are owned by the app's actual quit lifecycle,
+            // never by this request. The updater may fail without quitting.
+            this.updater.quitAndInstall(false, true);
+            return this.status.phase !== 'error';
+        } catch {
+            this.installFailed();
+            return false;
+        }
+    }
+
+    installFailed() {
+        return this.change({ phase: 'error', mode: 'manual',
+            message: 'Falha ao instalar a atualização. O aplicativo continua em execução. Tente novamente ou use a página oficial.' });
     }
 
     async openReleases() {

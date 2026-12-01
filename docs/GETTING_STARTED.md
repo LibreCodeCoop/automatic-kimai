@@ -19,6 +19,81 @@ para todos os sistemas operacionais.
 3. Acesse a sua instância Kimai por HTTPS e gere um token individual de API.
    Não compartilhe tokens, senhas, logs privados ou capturas com credenciais.
 
+## Monitoramento no aplicativo desktop
+
+Ao abrir o Automatic Kimai, consulte o estado real do ActivityWatch em
+**Fontes de dados** ou na bandeja do sistema. A configuração inicial oferece
+abrir a instalação existente ou instalar com a sua autorização (WinGet no
+Windows, Homebrew quando disponível no macOS). No Linux e quando não houver
+gerenciador disponível, o aplicativo abre a página oficial de downloads.
+Configure também o início automático do ActivityWatch seguindo as instruções
+da própria ferramenta. Os coletores de janela e inatividade precisam estar
+respondendo; a extensão de navegador continua opcional.
+
+O ícone da bandeja permite abrir a janela, consultar a última análise,
+atualizar, pausar e encerrar. Fechar a janela oculta a interface quando a
+bandeja é criada com sucesso. Use o atalho do aplicativo para reabri-la caso
+o ambiente gráfico não exiba a bandeja. Ative **Iniciar Automatic Kimai com
+o sistema** se desejar iniciar no login. O ActivityWatch é independente:
+pausar ou encerrar o Automatic Kimai não interrompe sua coleta.
+
+O desktop verifica o estado dos coletores a cada minuto, atualiza a análise
+aproximadamente a cada 30 minutos e consulta o Telegram autorizado a cada
+5 minutos. A análise periódica é somente leitura; não publica horas
+automaticamente. No Linux, temporizadores e serviços ativos conhecidos do systemd têm
+precedência por tarefa: um agendamento de análise não desativa a coleta
+do Telegram, nem vice-versa. O áudio e o publicador de aprovações não
+substituem essas tarefas. Os ciclos PHP compartilham bloqueios locais por
+tarefa para evitar concorrência. Pause ou encerre os serviços externos
+no gerenciador do sistema se necessário. O coletor de metadados de áudio PipeWire continua separado.
+
+A coleta do Telegram grava histórico, progresso e cursor juntos em um
+snapshot local. As cópias compatíveis são atualizadas após o snapshot.
+Se uma interrupção deixar a projeção incompleta, a próxima versão não
+republica dados cuja autorização não possa comprovar: descarta o cache
+ambíguo e inicia uma nova coleta. Uma projeção já concluída é preservada.
+O histórico de horas no Kimai não é alterado por essa recuperação.
+
+Alterações reais de consentimento, conta ou seleção invalidam as coletas
+em andamento e retiram o cache anterior, inclusive arquivos de versões
+legadas. Uma gravação de configurações rejeitada conserva a autorização
+e o snapshot anteriores. Arquivos temporários abandonados da coleta
+são removidos na recuperação ou na desconexão.
+
+Ao desconectar o Telegram, a coleta local deve estar desativada antes
+da revogação da sessão remota. Se a desativação não puder ser confirmada,
+a desconexão remota não será iniciada; tente novamente. Uma falha apenas
+na limpeza do cache, após a desativação, não impede a tentativa de
+revogação da sessão remota. Se a desconexão não terminar, verifique
+tanto a sessão quanto a coleta local e tente novamente.
+Se o cache estiver ocupado ao finalizar a análise, o relatório do ciclo
+será salvo sem o contexto do Telegram, com a indicação de que a fonte
+precisa de nova coleta. Não são perdidos os resultados de gravações no Kimai
+já confirmadas naquele ciclo.
+
+Antes de retornar a uma versão anterior, encerre a versão atual normalmente.
+Se houve interrupção, abra a versão atual novamente para concluir a
+recuperação antes do rollback. Se a bandeja ou a tela de fontes informar
+**Telegram: falha na recuperação local**, não prossiga com o rollback.
+O monitoramento tenta recuperar novamente a cada ciclo; a análise de
+outras fontes continua disponível. Para verificar explicitamente antes
+do rollback, encerre os processos concorrentes e execute no runtime e
+diretório de dados da instalação atual:
+
+```sh
+php artisan automatic-kimai:desktop-monitor recover-telegram
+```
+
+Prossiga somente se o comando retornar código zero e
+`TELEGRAM_RECOVERY_OK`. Se falhar, mantenha a versão atual e corrija
+o armazenamento ou a recuperação local antes de retornar à anterior.
+Versões antigas não registram todas as
+transições de consentimento: se uma versão antiga desativar e reativar
+a mesma seleção sem deixar nenhuma alteração observável, a versão nova
+não consegue distinguir essa operação de uma configuração intacta.
+Não execute versões diferentes simultaneamente no mesmo diretório de dados.
+
+
 ## Conectar sua conta Kimai
 
 Na tela **Conta Kimai**, informe a URL HTTPS, o token e o fuso horário.

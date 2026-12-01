@@ -359,6 +359,13 @@ final class AutomaticKimaiController extends Controller
         }
     }
 
+    public function activityWatchStatus(Request $request): \Illuminate\Http\JsonResponse
+    {
+        $this->local($request);
+        return response()->json((new ActivityWatchClient())->health(store:$this->store))
+            ->header('Cache-Control','no-store');
+    }
+
     public function sources(Request $request): RedirectResponse
     {
         $this->local($request);

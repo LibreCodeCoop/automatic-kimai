@@ -15,6 +15,8 @@ Route::get('/catalog',[AutomaticKimaiController::class,'catalog'])->name('kimai.
 Route::post('/catalog/preview',[AutomaticKimaiController::class,'catalogPreview'])->name('kimai.catalog-preview');
 Route::post('/connectors',[AutomaticKimaiController::class,'connectors'])->name('kimai.connectors');
 Route::post('/attendance/submit',[AutomaticKimaiController::class,'attendanceSubmit'])->name('kimai.attendance-submit');
+Route::get('/activitywatch/status',[AutomaticKimaiController::class,'activityWatchStatus'])
+    ->middleware('throttle:12,1')->name('kimai.activitywatch-status');
 Route::post('/sources',[AutomaticKimaiController::class,'sources'])->name('kimai.sources');
 Route::post('/analyze',[AutomaticKimaiController::class,'capture'])->name('kimai.analyze');
 Route::post('/manual',[AutomaticKimaiController::class,'manual'])->name('kimai.manual');

@@ -101,6 +101,69 @@ class AutomaticKimaiUiTest extends TestCase
         $this->get('http://evil.example/')->assertForbidden();
     }
 
+    public function test_sources_display_activitywatch_health_and_official_setup_links(): void
+    {
+        $this->get('http://localhost/?view=sources')->assertOk()
+            ->assertSee('id="aw-health"',false)
+            ->assertSee('Verificando os coletores')
+            ->assertSee('https://activitywatch.net/downloads/',false)
+            ->assertSee('activitywatch/status',false);
+    }
+
+    public function test_analysis_lock_serializes_desktop_and_external_cycles(): void
+    {
+        $store=$this->app->make(\App\AutomaticKimai\LocalStore::class);
+        \App\AutomaticKimai\MonitoringJobLock::run($store,'analysis',function () use ($store) {
+            $other=new \App\AutomaticKimai\LocalStore($store->root());
+            try {
+                (new \App\AutomaticKimai\SyncEngine($other))->run();
+                self::fail('Concurrent analysis accepted');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('already running',$e->getMessage());
+            }
+        });
+        // Independent jobs can proceed even if an analysis is running.
+        \App\AutomaticKimai\MonitoringJobLock::run($store,'analysis',function () use ($store) {
+            self::assertSame('ok',\App\AutomaticKimai\MonitoringJobLock::run(
+                $store,'telegram',static fn()=>'ok'));
+        });
+    }
+
+    public function test_background_monitor_does_not_run_without_configured_profile(): void
+    {
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'analyze']));
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'telegram']));
+        self::assertSame(1,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'invalid']));
+    }
+
+    public function test_desktop_status_exposes_failed_telegram_recovery_and_preflight_blocks_rollback(): void
+    {
+        $store=$this->app->make(\App\AutomaticKimai\LocalStore::class);
+        $other=new \App\AutomaticKimai\LocalStore($store->root());
+        // The separate store instance owns the state lock, so the monitor
+        // cannot claim recovery succeeded, even with Telegram disabled.
+        $other->withTelegramStateLock(function () {
+            self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+                'automatic-kimai:desktop-monitor',['action'=>'status']));
+            $status=json_decode(\Illuminate\Support\Facades\Artisan::output(),true,512,JSON_THROW_ON_ERROR);
+            self::assertFalse($status['telegram']);
+            self::assertSame('failed',$status['telegramRecovery']);
+            self::assertSame(1,\Illuminate\Support\Facades\Artisan::call(
+                'automatic-kimai:desktop-monitor',['action'=>'recover-telegram']));
+            self::assertStringNotContainsString('TELEGRAM_RECOVERY_OK',\Illuminate\Support\Facades\Artisan::output());
+        });
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'recover-telegram']));
+        self::assertStringContainsString('TELEGRAM_RECOVERY_OK',\Illuminate\Support\Facades\Artisan::output());
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'status']));
+        $status=json_decode(\Illuminate\Support\Facades\Artisan::output(),true,512,JSON_THROW_ON_ERROR);
+        self::assertSame('ok',$status['telegramRecovery']);
+    }
+
     public function test_automatic_publication_is_not_exposed_as_http_action(): void
     {
         $this->post('http://localhost/publish')->assertNotFound();

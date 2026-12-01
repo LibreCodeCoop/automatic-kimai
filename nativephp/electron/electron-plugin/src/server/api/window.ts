@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import windowStateKeeper from 'electron-window-state';
 import express from 'express';
 import state from '../state.js';
@@ -126,7 +126,6 @@ router.post('/close', (req, res) => {
 
     if (state.windows[id]) {
         state.windows[id].close();
-        delete state.windows[id];
     }
 
     res.sendStatus(200);
@@ -416,8 +415,8 @@ router.post('/open', (req, res) => {
         evt.preventDefault();
     });
 
-    window.on('close', () => {
-        if (state.windows[id]) {
+    window.on('closed', () => {
+        if (state.windows[id] === window) {
             delete state.windows[id];
         }
 
@@ -459,6 +458,10 @@ router.post('/open', (req, res) => {
     }
 
     window.webContents.on('did-finish-load', () => {
+        if (id === 'main' && state.initialWindowHidden) {
+            state.initialWindowHidden = false;
+            return;
+        }
         if (state.noFocusOnRestart && window.isVisible()) {
             return;
         }
@@ -471,6 +474,7 @@ router.post('/open', (req, res) => {
     });
 
     state.windows[id] = window;
+    app.emit('automatic-kimai:native-window-created', id, window);
 
     res.sendStatus(200);
 });
