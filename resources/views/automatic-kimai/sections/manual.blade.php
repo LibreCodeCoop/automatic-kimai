@@ -5,8 +5,8 @@
 @endif
 @if($needsNativeConfirmation)
 <div class="notice" role="status">
-<p><strong>Verificação única de instalação antiga ou restaurada</strong></p>
-<p>Esta instalação não possui informação suficiente para distinguir uma instalação comum de uma migração. Solicite ao responsável pela implantação a verificação de que não há publicador Python ativo para esta conta e a regularização da origem local. Não é necessário configurar uma flag de escrita.</p>
+<p><strong>Verificação única de instalação antiga, restaurada ou com conexão alterada</strong></p>
+<p>Esta instalação ainda não possui autorização local para a conexão Kimai atual. Solicite ao responsável pela implantação a verificação de que não há publicador Python ativo para esta conta e a regularização da origem local. Não é necessário configurar uma flag de escrita.</p>
 </div>
 @endif
 <form method="post" action="{{route('kimai.manual')}}">@csrf

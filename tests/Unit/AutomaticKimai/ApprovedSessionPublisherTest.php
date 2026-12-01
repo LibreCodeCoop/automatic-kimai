@@ -29,7 +29,7 @@ final class ApprovedSessionPublisherTest extends TestCase
         parent::setUp();
         $this->dir=sys_get_temp_dir().'/kimai-approved-publisher-'.bin2hex(random_bytes(8));
         mkdir($this->dir,0700);
-        (new \App\AutomaticKimai\LocalStore($this->dir))->registerFreshInstallation();
+        \App\AutomaticKimai\PublicationGate::confirmNativeOrigin(new \App\AutomaticKimai\LocalStore($this->dir),1,true);
         $this->queuePath=$this->dir.'/review.sqlite3';
         $this->ledgerPath=$this->dir.'/ledger.sqlite3';
         $this->profile=new Profile([

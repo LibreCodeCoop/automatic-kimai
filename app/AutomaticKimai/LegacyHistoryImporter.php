@@ -92,40 +92,39 @@ final class LegacyHistoryImporter
         $queue->close();
         $newLedger=$this->openTarget($target.'/ledger.sqlite3');
         $newQueue=$this->openTarget($target.'/review_queue.sqlite3');
-        $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_publications(
-            idempotency_key TEXT PRIMARY KEY,approval_id TEXT NOT NULL UNIQUE,
-            state TEXT NOT NULL,payload_json TEXT NOT NULL,remote_id INTEGER,
-            reason_code TEXT,created_utc TEXT NOT NULL,updated_utc TEXT NOT NULL)');
-        $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_sessions(
-            id TEXT PRIMARY KEY,day TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,
-            status TEXT NOT NULL,proposed_json TEXT NOT NULL,source_digest TEXT NOT NULL,
-            approval_json TEXT,remote_id INTEGER,reason TEXT,
-            updated_utc TEXT NOT NULL,created_utc TEXT NOT NULL)');
-        // Preserve previous snapshots before refreshing an already-imported
-        // mutable legacy row. These tables are private, append-only evidence.
-        $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_session_versions(
-            id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
-            archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
-        $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_versions(
-            id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
-            archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
-
-        // All source/target conflicts are rejected rather than silently
-        // replacing a newer PHP record or inventing a merged approval.
-        $this->validateImport($newLedger,'sessions',self::LEDGER_TABLES['sessions'],
-            $sourceRows['sessions'],$verifyRemoteExtension);
-        $this->validateImport($newLedger,'intents',self::LEDGER_TABLES['intents'],$sourceRows['intents']);
-        $this->validateImport($newLedger,'human_declarations',self::LEDGER_TABLES['human_declarations'],$sourceRows['human_declarations']);
-        $this->validateImport($newLedger,'legacy_publications',self::PUBLICATION_COLUMNS,$publications);
-        $this->validateImport($newQueue,'legacy_review_sessions',self::REVIEW_COLUMNS,$reviewRows);
-
-        // Stage BOTH destinations before changing the handoff. A conflict
-        // (including a secondary UNIQUE collision) rolls both back while
-        // leaving a previously verified authorization untouched.
+        // Stage schema and rows together: a rejected first import must
+        // not leave an empty legacy table that permanently blocks writing.
         $imported=[];
         $newLedger->exec('BEGIN IMMEDIATE');
         try {
             $newQueue->exec('BEGIN IMMEDIATE');
+            $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_publications(
+                idempotency_key TEXT PRIMARY KEY,approval_id TEXT NOT NULL UNIQUE,
+                state TEXT NOT NULL,payload_json TEXT NOT NULL,remote_id INTEGER,
+                reason_code TEXT,created_utc TEXT NOT NULL,updated_utc TEXT NOT NULL)');
+            $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_sessions(
+                id TEXT PRIMARY KEY,day TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,
+                status TEXT NOT NULL,proposed_json TEXT NOT NULL,source_digest TEXT NOT NULL,
+                approval_json TEXT,remote_id INTEGER,reason TEXT,
+                updated_utc TEXT NOT NULL,created_utc TEXT NOT NULL)');
+            // Preserve previous snapshots before refreshing an already-imported
+            // mutable legacy row. These tables are private, append-only evidence.
+            $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_session_versions(
+                id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
+                archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
+            $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_versions(
+                id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
+                archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
+
+            // All source/target conflicts are rejected rather than silently
+            // replacing a newer PHP record or inventing a merged approval.
+            $this->validateImport($newLedger,'sessions',self::LEDGER_TABLES['sessions'],
+                $sourceRows['sessions'],$verifyRemoteExtension);
+            $this->validateImport($newLedger,'intents',self::LEDGER_TABLES['intents'],$sourceRows['intents']);
+            $this->validateImport($newLedger,'human_declarations',self::LEDGER_TABLES['human_declarations'],$sourceRows['human_declarations']);
+            $this->validateImport($newLedger,'legacy_publications',self::PUBLICATION_COLUMNS,$publications);
+            $this->validateImport($newQueue,'legacy_review_sessions',self::REVIEW_COLUMNS,$reviewRows);
+
             foreach (self::LEDGER_TABLES as $table=>$columns) {
                 $imported[$table]=$this->insertMissing($newLedger,$table,$columns,$sourceRows[$table]);
             }

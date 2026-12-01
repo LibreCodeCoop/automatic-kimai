@@ -80,14 +80,20 @@ deve substituir outro publicador sem um corte operacional verificado.
 
 Instalações novas não precisam de nenhuma autorização de migração. Ao
 configurar explicitamente a conta pela primeira vez, o aplicativo registra
-a origem local da instalação automaticamente. Restaurar configurações
+a origem local da instalação automaticamente, vinculada à conta verificada.
+Trocar o endereço do servidor ou o token invalida essa autorização local,
+inclusive se depois retornar à conexão anterior. Uma URL equivalente
+(com ou sem a barra final) não é uma troca de conexão. A renovação de token
+exige nova verificação, pois a configuração portátil não comprova que ele
+pertence ao mesmo usuário. Restaurar configurações
 em outro dispositivo não comprova a origem da instalação nem a exclusividade
 do publicador da conta: a coleta e a análise continuam disponíveis, mas
 a publicação requer a verificação única descrita abaixo. Uma restauração
-sobre uma instalação já verificada preserva sua origem e os bloqueios locais.
+sobre uma instalação já verificada preserva sua origem se a conexão não
+mudar, e sempre preserva os bloqueios locais.
 
-Após atualizar uma instalação antiga ou restaurar em um dispositivo sem
-origem conhecida, a tela
+Após atualizar uma instalação antiga, restaurar em um dispositivo sem
+origem conhecida ou trocar a conexão Kimai, a tela
 **Informar horas** informa se é necessária uma verificação pelo responsável
 pela implantação. Não é possível comprovar a exclusividade de um
 publicador legado em outro computador pela interface local. O responsável
@@ -130,7 +136,9 @@ resultado remoto incerto, não prossiga até reconciliar os dados. Os
 comandos não enviam lançamentos ao Kimai nem habilitam a publicação automática.
 
 Uma reimportação sem alterações no histórico de publicação ou rejeitada
-antes de gravar mantém a autorização existente; uma alteração real exige
+antes de gravar mantém a autorização existente. A criação das tabelas de
+importação é transacional: uma primeira tentativa rejeitada não deixa uma
+migração fictícia bloqueando a publicação; uma alteração real exige
 nova conclusão. As revisões do histórico são gravadas na mesma transação
 SQLite dos dados; um marcador antigo restaurado após queda de energia
 não autoriza uma revisão nova. Se houver falha entre commits, repita a importação a partir

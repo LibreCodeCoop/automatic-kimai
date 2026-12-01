@@ -255,6 +255,35 @@ final class LegacyHistoryImporterTest extends TestCase
         }
     }
 
+    public function test_rejected_first_import_does_not_leave_legacy_publication_veto(): void
+    {
+        $this->fixture();
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $profile=new \App\AutomaticKimai\Profile([
+            'profile_id'=>'worker','timezone'=>'America/Sao_Paulo',
+            'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
+        ]);
+        \App\AutomaticKimai\PublicationGate::confirmNativeOrigin($store,1,true);
+        // Conflict on the primary key during validation, after archive DDL
+        // has been staged but before destination rows have been copied.
+        $db=$this->open($this->target.'/ledger.sqlite3');
+        $db->exec("INSERT INTO sessions VALUES (
+            'work-1',778,'{\"id\":778}','different','2026-11-10T11:00:00Z')");
+        try {
+            (new LegacyHistoryImporter())->import($this->legacy,$this->target,1,'worker');
+            self::fail('Conflicting history must not be imported');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('conflicts',$e->getMessage());
+        }
+        self::assertFalse($db->query("SELECT 1 FROM sqlite_master WHERE name='legacy_publications'")->fetchColumn());
+        $queue=$this->open($this->target.'/review_queue.sqlite3');
+        self::assertFalse($queue->query("SELECT 1 FROM sqlite_master WHERE name='legacy_review_sessions'")->fetchColumn());
+        self::assertFalse(\App\AutomaticKimai\PublicationGate::requiresLegacyCutover($store));
+        self::assertNull(\App\AutomaticKimai\LegacyImportRevision::read($store));
+        \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+        self::assertFileDoesNotExist($store->root().'/cutover.json');
+    }
+
     public function test_first_commit_failure_preserves_handoff_but_partial_commit_invalidates_it(): void
     {
         // Use a fixture-only cipher without bootstrapping Laravel or

@@ -52,7 +52,7 @@ final class PublicationGateTest extends TestCase
 
     public function test_fresh_profile_can_publish_confirmed_manual_hours_without_cutover(): void
     {
-        $this->store->registerFreshInstallation();
+        PublicationGate::confirmNativeOrigin($this->store,1,true);
         PublicationGate::assertManualReady($this->store,$this->profile(false),1);
         self::assertFileDoesNotExist($this->store->root().'/cutover.json');
         self::assertFileDoesNotExist($this->store->ledgerFile());
@@ -60,7 +60,7 @@ final class PublicationGateTest extends TestCase
 
     public function test_fresh_profile_can_publish_automatically_only_with_explicit_consent(): void
     {
-        $this->store->registerFreshInstallation();
+        PublicationGate::confirmNativeOrigin($this->store,1,true);
         PublicationGate::assertReady($this->store,$this->profile(),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true'],1);
         foreach ([
             [$this->profile(false),['KIMAI_AUTO_PREVIEW_OPT_IN'=>'true']],
@@ -74,6 +74,15 @@ final class PublicationGateTest extends TestCase
                 self::assertSame('Automatic worklog publication is not opted in',$e->getMessage());
             }
         }
+    }
+
+    public function test_native_provenance_is_bound_to_verified_user(): void
+    {
+        PublicationGate::confirmNativeOrigin($this->store,1,true);
+        self::assertTrue(PublicationGate::hasNativeOrigin($this->store,1));
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store,2));
+        $this->expectException(RuntimeException::class);
+        PublicationGate::assertManualReady($this->store,$this->profile(false),2);
     }
 
     public function test_explicit_verified_handoff_allows_selected_worker_only(): void
@@ -130,7 +139,7 @@ final class PublicationGateTest extends TestCase
     public function test_unknown_existing_profile_needs_explicit_confirmation(): void
     {
         $this->store->saveProfile($this->profile(false));
-        $this->store->registerFreshInstallation();
+        self::assertFalse($this->store->isFreshInstallation());
         self::assertTrue(PublicationGate::needsNativeConfirmation($this->store));
         $this->expectException(RuntimeException::class);
         PublicationGate::assertManualReady($this->store,$this->profile(false),1);
@@ -138,7 +147,7 @@ final class PublicationGateTest extends TestCase
 
     public function test_confirmed_native_origin_does_not_override_detected_legacy_history(): void
     {
-        PublicationGate::confirmNativeOrigin($this->store);
+        PublicationGate::confirmNativeOrigin($this->store,1);
         PublicationGate::assertManualReady($this->store,$this->profile(false),1);
         PublicationGate::beginLegacyMigration($this->store);
         self::assertFalse(PublicationGate::needsNativeConfirmation($this->store));
@@ -148,7 +157,7 @@ final class PublicationGateTest extends TestCase
 
     public function test_markerless_legacy_history_overrides_confirmed_native_provenance(): void
     {
-        PublicationGate::confirmNativeOrigin($this->store);
+        PublicationGate::confirmNativeOrigin($this->store,1);
         $ledger=new \App\AutomaticKimai\Ledger($this->store->ledgerFile(),1,'worker');
         $ledger->close();
         $db=new \PDO('sqlite:'.$this->store->ledgerFile());

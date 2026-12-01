@@ -214,17 +214,20 @@ final class AutomaticKimaiController extends Controller
                 $api=new KimaiClient($data['kimai_url'],$token);
                 $me=$api->me();
                 if (($me['timezone']??null)!==$profile->get('timezone') ||
-                    !is_int($me['id']??null)) {
+                    !is_int($me['id']??null)||$me['id']<1) {
                     throw new RuntimeException('Timezone differs from the Kimai account settings');
                 }
                 $api->validateCatalog($profile);
-                $this->store->registerFreshInstallation();
+                $fresh=$this->store->isFreshInstallation();
                 $this->store->saveCredentials([
                     'KIMAI_BASE_URL'=>$data['kimai_url'],
                     'KIMAI_API_TOKEN'=>$token,
                     'KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
                 ]);
                 $this->store->saveProfile($profile);
+                // Never leave an unbound native marker if the first
+                // credential or profile save fails.
+                if ($fresh)PublicationGate::confirmNativeOrigin($this->store,$me['id'],true);
             });
             return back()->with('ok','Conexão e perfil Kimai verificados. A publicação automática continua desativada.');
         } catch(Throwable $e) {

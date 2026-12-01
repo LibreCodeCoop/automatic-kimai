@@ -54,7 +54,7 @@ final class AutomaticKimaiCompleteCutover extends Command
                 if ($native) {
                     // Cannot override actual imported history, pending or
                     // completed migration records with a native declaration.
-                    PublicationGate::confirmNativeOrigin($store);
+                    PublicationGate::confirmNativeOrigin($store,$me['id']);
                 } else {
                     if (!PublicationGate::requiresLegacyCutover($store)) {
                         throw new RuntimeException('Import and reconcile legacy history first');

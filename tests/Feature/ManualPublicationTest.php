@@ -655,11 +655,47 @@ final class ManualPublicationTest extends TestCase
         self::assertSame(0,$this->state()['post_count']);
     }
 
+    public function test_native_authorization_cannot_follow_endpoint_or_token_changes(): void
+    {
+        $this->connect();
+        $this->connect($this->url.'/');
+        self::assertTrue(PublicationGate::hasNativeOrigin($this->store,1));
+        // A new server with the same numeric user ID is not the same account.
+        $this->connect(str_replace('127.0.0.1','localhost',$this->url));
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        $this->connect();
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        self::assertSame(0,$this->state()['post_count']);
+        self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',[
+            '--native-upgrade'=>true,'--verified-exclusive-writer'=>true,
+        ]));
+        self::assertTrue(PublicationGate::hasNativeOrigin($this->store,1));
+
+        // A portable credential-bearing restore does not know whether a new
+        // token belongs to the same user. Even changing it back requires
+        // fresh verification rather than reusing the earlier authorization.
+        $snapshot=\App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true);
+        $replacement=$snapshot;
+        $replacement['credentials']['KIMAI_API_TOKEN']='different-fixture-token';
+        \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$replacement);
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);
+        self::assertFalse(PublicationGate::hasNativeOrigin($this->store));
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        self::assertSame(0,$this->state()['post_count']);
+        self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',[
+            '--native-upgrade'=>true,'--verified-exclusive-writer'=>true,
+        ]));
+        $this->post('http://localhost/manual',$this->entry())
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+        self::assertSame(1,$this->state()['post_count']);
+    }
+
     public function test_restoring_settings_on_new_device_does_not_authorize_publication(): void
     {
         $source=new LocalStore($this->store->root().'/backup-origin');
         try {
-            $source->registerFreshInstallation();
             $source->saveProfile(new Profile([
                 'profile_id'=>'test-worker','timezone'=>'America/Sao_Paulo',
                 'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
@@ -668,6 +704,7 @@ final class ManualPublicationTest extends TestCase
                 'KIMAI_BASE_URL'=>$this->url,'KIMAI_API_TOKEN'=>$this->token,
                 'KIMAI_AUTO_PREVIEW_OPT_IN'=>'true',
             ]);
+            PublicationGate::confirmNativeOrigin($source,1,true);
             $source->write('cutover.json',$this->verifiedHandoff());
             $snapshot=\App\AutomaticKimai\SettingsSnapshot::fromStore($source,true);
             \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);

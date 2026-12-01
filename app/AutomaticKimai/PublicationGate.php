@@ -30,16 +30,21 @@ final class PublicationGate
         if ($store->legacyPublicationHeld())throw new RuntimeException(self::HELD_MESSAGE);
         if (self::requiresLegacyCutover($store)) {
             self::assertLegacyCutoverReady($store,$profile,$userId);
-        } elseif (!self::hasNativeOrigin($store)) {
+        } elseif (!self::hasNativeOrigin($store,$userId)) {
             throw new RuntimeException('A origem desta instalação precisa ser verificada pelo responsável pela implantação antes de publicar.');
         }
     }
 
-    public static function hasNativeOrigin(LocalStore $store): bool
+    public static function hasNativeOrigin(LocalStore $store,?int $userId=null): bool
     {
         $origin=$store->read('installation-origin.json');
+        $verifiedUser=$origin['verified_user_id']??null;
         return ($origin['origin']??null)==='native' &&
-            in_array($origin['basis']??null,['fresh_setup','operator_verified_upgrade'],true);
+            in_array($origin['basis']??null,['fresh_setup','operator_verified_upgrade'],true) &&
+            is_int($verifiedUser) && $verifiedUser>0 &&
+            ($userId===null||$verifiedUser===$userId) &&
+            array_key_exists('connection_generation',$origin) &&
+            $origin['connection_generation']===$store->legacyHandoffGeneration();
     }
 
     public static function needsNativeConfirmation(LocalStore $store): bool
@@ -47,16 +52,20 @@ final class PublicationGate
         return !self::requiresLegacyCutover($store) && !self::hasNativeOrigin($store);
     }
 
-    /** A pre-upgrade profile with no provenance is never silently promoted. */
-    public static function confirmNativeOrigin(LocalStore $store): void
+    /** Record an authenticated, verified connection; only explicit first
+     * setup or the operator workflow may call this under the write lock. */
+    public static function confirmNativeOrigin(LocalStore $store,int $userId,bool $fresh=false): void
     {
-        $store->withPublicationLock(function () use ($store) {
+        if ($userId<1)throw new RuntimeException('Invalid Kimai identity');
+        $store->withPublicationLock(function () use ($store,$userId,$fresh) {
             if (self::requiresLegacyCutover($store)) {
                 throw new RuntimeException('Esta instalação possui histórico legado; conclua a migração.');
             }
-            if (!self::hasNativeOrigin($store)) {
+            if (!self::hasNativeOrigin($store,$userId)) {
                 $store->write('installation-origin.json',[
-                    'origin'=>'native','basis'=>'operator_verified_upgrade',
+                    'origin'=>'native','basis'=>$fresh?'fresh_setup':'operator_verified_upgrade',
+                    'verified_user_id'=>$userId,
+                    'connection_generation'=>$store->legacyHandoffGeneration(),
                 ]);
             }
         });

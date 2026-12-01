@@ -235,16 +235,14 @@ final class LocalStore
         $this->withPublicationLock(fn()=>$this->mergeCredentials($new));
     }
 
-    /** Called under the publication lock before explicit initial setup, never restore. */
-    public function registerFreshInstallation(): void
+    /** Check before saving the first explicit setup, under the same lock. */
+    public function isFreshInstallation(): bool
     {
-        $this->withPublicationLock(function () {
+        return $this->withPublicationLock(function () {
             $creds=$this->credentials();
-            if ($this->profile()===null && empty($creds['KIMAI_BASE_URL']) &&
+            return $this->profile()===null && empty($creds['KIMAI_BASE_URL']) &&
                 empty($creds['KIMAI_API_TOKEN']) && !file_exists($this->ledgerFile()) &&
-                !file_exists($this->reviewQueueFile()) && !PublicationGate::requiresLegacyCutover($this)) {
-                $this->write('installation-origin.json',['origin'=>'native','basis'=>'fresh_setup']);
-            }
+                !file_exists($this->reviewQueueFile()) && !PublicationGate::requiresLegacyCutover($this);
         });
     }
 
@@ -272,17 +270,20 @@ final class LocalStore
         $old=$this->storedCredentials();
         $merged=$this->retireWriterFlag($old);
         $previousEndpoint=$merged['KIMAI_BASE_URL']??null;
+        $previousToken=$merged['KIMAI_API_TOKEN']??null;
         foreach ($new as $key=>$value) {
             if ($value===null || $value==='')continue;
             if (!is_scalar($value))throw new RuntimeException('Invalid credential');
             $merged[$key]=(string)$value;
         }
-        // Rotate the handoff generation in the SAME atomic encrypted file
-        // as the endpoint. A failed replacement retains A's authorization;
-        // B (and a later switch back to A) cannot use the old generation.
+        // Bind authorization to the connection, not just the device.
+        // Rotate the epoch atomically with changes to an existing endpoint
+        // or token. Failed saves retain the previous authorization.
         $nextEndpoint=$merged['KIMAI_BASE_URL']??null;
-        if ($previousEndpoint!==null && $nextEndpoint!==null &&
-            rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/')) {
+        $nextToken=$merged['KIMAI_API_TOKEN']??null;
+        if (($previousEndpoint!==null && $nextEndpoint!==null &&
+            rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/')) ||
+            ($previousToken!==null && $previousToken!==$nextToken)) {
             $merged['legacy_handoff_generation']=bin2hex(random_bytes(16));
         }
         $this->replaceCredentials($merged,array_key_exists('KIMAI_WRITE_ENABLED',$old));
