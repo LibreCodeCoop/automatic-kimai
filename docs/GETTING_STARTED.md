@@ -60,9 +60,12 @@ legadas. Uma gravação de configurações rejeitada conserva a autorização
 e o snapshot anteriores. Arquivos temporários abandonados da coleta
 são removidos na recuperação ou na desconexão.
 
-Ao desconectar o Telegram, uma falha no armazenamento do cache não impede
-a tentativa de revogar a sessão remota. Se a desconexão não terminar,
-verifique tanto a sessão quanto o estado da coleta local e tente novamente.
+Ao desconectar o Telegram, a coleta local deve estar desativada antes
+da revogação da sessão remota. Se a desativação não puder ser confirmada,
+a desconexão remota não será iniciada; tente novamente. Uma falha apenas
+na limpeza do cache, após a desativação, não impede a tentativa de
+revogação da sessão remota. Se a desconexão não terminar, verifique
+tanto a sessão quanto a coleta local e tente novamente.
 Se o cache estiver ocupado ao finalizar a análise, o relatório do ciclo
 será salvo sem o contexto do Telegram, com a indicação de que a fonte
 precisa de nova coleta. Não são perdidos os resultados de gravações no Kimai

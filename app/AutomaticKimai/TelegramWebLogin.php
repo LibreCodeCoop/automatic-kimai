@@ -213,35 +213,42 @@ final class TelegramWebLogin
      */
     public function disconnect(?object $client=null): array
     {
-        // Try to save opt-out first, but a local storage error or busy
-        // collector must not prevent revocation of the remote session.
+        // Saving opt-out may succeed even if retiring the derived cache
+        // fails. Do not confuse a cleanup failure with a consent failure.
         try {$this->store->setSources(['telegram'=>false]);}
         catch (\Throwable) {
-            // Retry local retirement after remote logout; never claim
-            // successful disconnect if that final cleanup cannot complete.
+            // Verify the actual persisted consent under the state lock below.
         }
-        $worker=$this->readWorkerState();
-        if ($client===null && $worker!==null && self::activeWorker($worker)) {
-            throw new RuntimeException('Há uma autenticação Telegram em andamento');
-        }
-        $session=$this->store->root().'/telegram-user.session';
-        if (is_link($session))throw new RuntimeException('Sessão Telegram insegura');
-        if (is_dir($session)||$client!==null) {
-            $creds=$this->store->credentials();
-            $own=$client===null;
-            $old=umask(0077);
-            try {
-                $client??=new API($session,MadelineTelegramAdapter::settings(
-                    (int)$creds['TELEGRAM_API_ID'],(string)$creds['TELEGRAM_API_HASH'],
-                    $this->store->root().'/telegram-user.log'
-                ));
-                $client->logout();
-            } finally {
-                if ($own)unset($client);
-                umask($old);
+        $this->store->withTelegramStateLock(function () use ($client) {
+            if ($this->store->sources()['telegram']) {
+                throw new RuntimeException('Não foi possível desativar a coleta local; tente desconectar novamente.');
             }
-        }
-        TelegramScanState::clear($this->store,true);
+            // Prevent reactivation or a cache commit between verifying
+            // opt-out and revoking the session. No publication lock is taken
+            // here, preserving the settings -> Telegram lock order.
+            $worker=$this->readWorkerState();
+            if ($client===null && $worker!==null && self::activeWorker($worker)) {
+                throw new RuntimeException('Há uma autenticação Telegram em andamento');
+            }
+            $session=$this->store->root().'/telegram-user.session';
+            if (is_link($session))throw new RuntimeException('Sessão Telegram insegura');
+            if (is_dir($session)||$client!==null) {
+                $creds=$this->store->credentials();
+                $own=$client===null;
+                $old=umask(0077);
+                try {
+                    $client??=new API($session,MadelineTelegramAdapter::settings(
+                        (int)$creds['TELEGRAM_API_ID'],(string)$creds['TELEGRAM_API_HASH'],
+                        $this->store->root().'/telegram-user.log'
+                    ));
+                    $client->logout();
+                } finally {
+                    if ($own)unset($client);
+                    umask($old);
+                }
+            }
+            TelegramScanState::clear($this->store);
+        });
         $this->store->write('telegram-login-state.json',[]);
         $profile=$this->store->profile();
         if ($profile!==null) {

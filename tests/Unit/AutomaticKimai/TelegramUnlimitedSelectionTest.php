@@ -211,6 +211,55 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         self::assertSame([],$this->store->read('telegram_scan_cursor.json'));
     }
 
+    public function test_logout_does_not_revoke_remote_when_local_opt_out_cannot_be_saved(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'old session'],[],[]);
+        $before=TelegramScanState::read($this->store);
+        $other=new LocalStore($this->dir);
+        $client=new class {
+            public int $calls=0;
+            public function logout(): void {$this->calls++;}
+        };
+        $other->withTelegramStateLock(function () use ($client) {
+            try {
+                (new \App\AutomaticKimai\TelegramWebLogin($this->store))->disconnect($client);
+                self::fail('Disconnect succeeded without local consent revocation');
+            } catch (\App\AutomaticKimai\MonitoringJobBusy) {
+                self::assertSame(0,$client->calls);
+                self::assertTrue($this->store->sources()['telegram']);
+            }
+        });
+        self::assertSame($before,TelegramScanState::read($this->store));
+        self::assertSame(['status'=>'disconnected','enabled'=>false],
+            (new \App\AutomaticKimai\TelegramWebLogin($this->store))->disconnect($client));
+        self::assertSame(1,$client->calls);
+        self::assertFalse($this->store->sources()['telegram']);
+        self::assertSame([],TelegramScanState::read($this->store)['history']);
+    }
+
+    public function test_logout_serializes_consent_reactivation_with_remote_revocation(): void
+    {
+        TelegramScanState::commit($this->store,['private'=>'old session'],[],[]);
+        $client=new class(new LocalStore($this->dir)) {
+            public bool $blocked=false;
+            public function __construct(private LocalStore $other) {}
+            public function logout(): void
+            {
+                if ($this->other->sources()['telegram'])throw new RuntimeException('Opt-out missing');
+                try {
+                    $this->other->setSources(['telegram'=>true]);
+                } catch (\App\AutomaticKimai\MonitoringJobBusy) {
+                    $this->blocked=true;
+                }
+            }
+        };
+        self::assertSame(['status'=>'disconnected','enabled'=>false],
+            (new \App\AutomaticKimai\TelegramWebLogin($this->store))->disconnect($client));
+        self::assertTrue($client->blocked);
+        self::assertFalse($this->store->sources()['telegram']);
+        self::assertSame([],TelegramScanState::read($this->store)['history']);
+    }
+
     public function test_logout_supersedes_invalid_scope_journal_and_revokes_session(): void
     {
         TelegramScanState::commit($this->store,['private'=>'old session'],[],[]);
