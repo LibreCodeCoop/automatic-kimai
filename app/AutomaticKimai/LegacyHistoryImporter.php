@@ -41,29 +41,16 @@ final class LegacyHistoryImporter
             throw new RuntimeException('Import requires private absolute directories and identity');
         }
 
-        // Same lock as SyncEngine and manual submit. Do not import while a
-        // shadow cycle is running or another importer is changing local state.
-        $lockFile=rtrim($target,'/').'/daily.lock';
-        if (is_link($lockFile))throw new RuntimeException('Linked import lock forbidden');
-        $lock=fopen($lockFile,'c');
-        if (!$lock)throw new RuntimeException('Cannot open migration lock');
-        chmod($lockFile,0600);
-        if (!flock($lock,LOCK_EX|LOCK_NB)) {
-            fclose($lock);
-            throw new RuntimeException('Another PHP cycle is active');
-        }
-        try {
-            return $this->lockedImport(rtrim($legacyCache,'/'),rtrim($target,'/'),
-                $userId,$profileId,$verifyRemoteExtension);
-        } finally {
-            flock($lock,LOCK_UN);
-            fclose($lock);
-        }
+        // Same lock as SyncEngine, manual submit and credential retirement.
+        $store=new LocalStore(rtrim($target,'/'));
+        return $store->withPublicationLock(fn()=>$this->lockedImport(
+            rtrim($legacyCache,'/'),$store,$userId,$profileId,$verifyRemoteExtension));
     }
 
-    private function lockedImport(string $source,string $target,int $userId,string $profileId,
+    private function lockedImport(string $source,LocalStore $store,int $userId,string $profileId,
                                   ?callable $verifyRemoteExtension): array
     {
+        $target=$store->root();
         $oldLedger=$this->openSource($source.'/cooperator_agent_state/ledger.sqlite3');
         $oldQueue=$this->openSource($source.'/session_review_queue.sqlite3');
         $oldOutbox=$this->openSource($source.'/kimai_publish_outbox.sqlite3');
@@ -136,7 +123,6 @@ final class LegacyHistoryImporter
         // (including a secondary UNIQUE collision) rolls both back while
         // leaving a previously verified authorization untouched.
         $imported=[];
-        $store=new LocalStore($target);
         $newLedger->exec('BEGIN IMMEDIATE');
         try {
             $newQueue->exec('BEGIN IMMEDIATE');
@@ -160,6 +146,12 @@ final class LegacyHistoryImporter
                 $revision=bin2hex(random_bytes(16));
                 LegacyImportRevision::advance($newLedger,$revision);
                 LegacyImportRevision::advance($newQueue,$revision);
+            }
+            // Retire old-format write credentials before either durable
+            // commit (also before any separately imported audio). Older
+            // releases cannot read the new transactional revisions.
+            if ($changed||is_file($source.'/telegram_audio_metadata.sqlite3')) {
+                $store->retireLegacyWriterAuthorization();
             }
             $newLedger->commit();
             $newQueue->commit();

@@ -36,8 +36,11 @@ final class ApprovedSessionPublisher
     {
         return $this->store->withPublicationLock(function () use ($apply) {
             $user=$this->identity();
-            if ($apply)PublicationGate::assertManualReady(
-                $this->store,$this->profile,$user);
+            if ($apply) {
+                PublicationGate::assertManualReady(
+                    $this->store,$this->profile,$user);
+                $this->store->retireLegacyWriterAuthorization();
+            }
             $queue=new ReviewQueue($this->queueFile);
             $ledger=new Ledger($this->ledgerFile,$user,$this->profile->get('profile_id'));
             try {

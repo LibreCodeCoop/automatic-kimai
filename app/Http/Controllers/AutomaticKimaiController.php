@@ -147,6 +147,7 @@ final class AutomaticKimaiController extends Controller
         if ($view==='manual' && $this->store->profile()!==null) {
             try {
                 $needsNativeConfirmation=PublicationGate::needsNativeConfirmation($this->store);
+                if ($this->store->legacyPublicationHeld())$publicationDiagnostic=PublicationGate::HELD_MESSAGE;
             } catch (Throwable) {
                 // No raw SQLite paths/errors; never offer confirmation when
                 // the state cannot be inspected safely.

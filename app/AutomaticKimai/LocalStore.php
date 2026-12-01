@@ -109,7 +109,7 @@ final class LocalStore
         $this->withPublicationLock(fn()=>$this->write('profile.json',$profile->toArray()));
     }
 
-    /** Keep an existing obsolete flag only for code-only rollback compatibility. */
+    /** Read device-local credentials, including private migration metadata. */
     private function storedCredentials(): array
     {
         $path=$this->path('secrets.enc');
@@ -126,9 +126,60 @@ final class LocalStore
     public function credentials(): array
     {
         $data=$this->storedCredentials();
-        // Neither publication nor configuration sync can read the old flag.
-        unset($data['KIMAI_WRITE_ENABLED'],$data['legacy_handoff_generation']);
+        // Private migration metadata is never a portable credential or setting.
+        unset($data['KIMAI_WRITE_ENABLED'],$data['legacy_handoff_generation'],$data['legacy_publication_hold']);
         return $data;
+    }
+
+    /** An old false value is ambiguous only for an already-completed
+     * legacy handoff. Preserve that hold rather than silently enabling it.
+     * Fresh setup defaults must not create a new publication requirement. */
+    public function legacyPublicationHeld(): bool
+    {
+        return $this->hasLegacyHold($this->storedCredentials());
+    }
+
+    private function hasLegacyHold(array $credentials): bool
+    {
+        if (($credentials['legacy_publication_hold']??false)===true)return true;
+        if (($credentials['KIMAI_WRITE_ENABLED']??null)!=='false')return false;
+        $marker=$this->read('cutover.json');
+        return ($marker['writer']??null)==='php' &&
+            ($marker['supervised_cutover_completed']??null)===true;
+    }
+
+    private function retireWriterFlag(array $credentials): array
+    {
+        if ($this->hasLegacyHold($credentials))$credentials['legacy_publication_hold']=true;
+        unset($credentials['KIMAI_WRITE_ENABLED']);
+        return $credentials;
+    }
+
+    /** Must precede any migration commit or real publication. Old versions
+     * cannot authorize writes using these retired credentials. On POSIX,
+     * flush the containing directory before any SQLite history commit. */
+    public function retireLegacyWriterAuthorization(): void
+    {
+        $this->withPublicationLock(function () {
+            $old=$this->storedCredentials();
+            $next=$this->retireWriterFlag($old);
+            if ($next!==$old)$this->replaceCredentials($next,true);
+            elseif (DIRECTORY_SEPARATOR==='/'&&is_file($this->path('secrets.enc'))) {
+                // Also cover an earlier rename whose directory sync failed.
+                $this->syncCredentialDirectory();
+            }
+        });
+    }
+
+    /** Called only after an explicit, verified operator handoff. */
+    public function releaseLegacyPublicationHold(): void
+    {
+        $this->withPublicationLock(function () {
+            $old=$this->storedCredentials();
+            $next=$this->retireWriterFlag($old);
+            unset($next['legacy_publication_hold']);
+            if ($next!==$old)$this->replaceCredentials($next,true);
+        });
     }
 
     /** Private connection epoch, never part of a portable settings snapshot. */
@@ -177,6 +228,7 @@ final class LocalStore
             'credentials'=>$this->credentials(),
             'sources'=>$this->sources(),
             'handoff_generation'=>$this->legacyHandoffGeneration(),
+            'legacy_publication_held'=>$this->legacyPublicationHeld(),
         ]);
     }
 
@@ -189,10 +241,8 @@ final class LocalStore
 
     private function mergeCredentials(array $new): void
     {
-        $merged=$this->storedCredentials();
-        // A disabled flag has no rollback value. Preserve only an already
-        // enabled legacy flag, and never create or expose it in this version.
-        if (($merged['KIMAI_WRITE_ENABLED']??null)!=='true')unset($merged['KIMAI_WRITE_ENABLED']);
+        $old=$this->storedCredentials();
+        $merged=$this->retireWriterFlag($old);
         $previousEndpoint=$merged['KIMAI_BASE_URL']??null;
         foreach ($new as $key=>$value) {
             if ($value===null || $value==='')continue;
@@ -206,12 +256,11 @@ final class LocalStore
         if ($previousEndpoint!==null && $nextEndpoint!==null &&
             rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/')) {
             $merged['legacy_handoff_generation']=bin2hex(random_bytes(16));
-            unset($merged['KIMAI_WRITE_ENABLED']);
         }
-        $this->replaceCredentials($merged);
+        $this->replaceCredentials($merged,array_key_exists('KIMAI_WRITE_ENABLED',$old));
     }
 
-    private function replaceCredentials(array $credentials): void
+    private function replaceCredentials(array $credentials,bool $durable=false): void
     {
         $path=$this->path('secrets.enc');
         $encrypted=Crypt::encryptString(json_encode($credentials,JSON_THROW_ON_ERROR));
@@ -221,14 +270,24 @@ final class LocalStore
         chmod($tmp,0600);
         try {
             try {
-                if (fwrite($file,$encrypted)!==strlen($encrypted)||!fflush($file)) {
+                if (fwrite($file,$encrypted)!==strlen($encrypted)||!fflush($file)||!fsync($file)) {
                     throw new RuntimeException('Cannot write complete credentials');
                 }
             } finally {fclose($file);}
             if (!rename($tmp,$path))throw new RuntimeException('Cannot update credentials');
+            if ($durable&&DIRECTORY_SEPARATOR==='/')$this->syncCredentialDirectory();
         } finally {
             if (is_file($tmp))@unlink($tmp);
         }
+    }
+
+    private function syncCredentialDirectory(): void
+    {
+        $dir=fopen($this->root,'r');
+        if (!$dir)throw new RuntimeException('Cannot open private credential directory');
+        try {
+            if (!fsync($dir))throw new RuntimeException('Cannot persist credential directory');
+        } finally {fclose($dir);}
     }
 
     /** Discard only the named secrets, using the same atomic encrypted store. */
@@ -239,10 +298,10 @@ final class LocalStore
 
     private function forgetStoredCredentials(array $keys): void
     {
-        $credentials=$this->storedCredentials();
-        if (($credentials['KIMAI_WRITE_ENABLED']??null)!=='true')unset($credentials['KIMAI_WRITE_ENABLED']);
+        $old=$this->storedCredentials();
+        $credentials=$this->retireWriterFlag($old);
         foreach ($keys as $key)unset($credentials[$key]);
-        $this->replaceCredentials($credentials);
+        $this->replaceCredentials($credentials,array_key_exists('KIMAI_WRITE_ENABLED',$old));
     }
 
     /** Local disconnect; remote GitHub token revocation is managed on GitHub. */

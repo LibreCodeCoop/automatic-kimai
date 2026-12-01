@@ -330,7 +330,10 @@ final class SyncEngine
                 // Setup or restore may have changed policy while network reads
                 // were running. Revalidate under the same lock as settings writes.
                 $this->store->assertPublicationSettings($settings);
-                if ($apply)PublicationGate::assertReady($this->store,$profile,$creds,$userId);
+                if ($apply) {
+                    PublicationGate::assertReady($this->store,$profile,$creds,$userId);
+                    $this->store->retireLegacyWriterAuthorization();
+                }
                 $ledger=new Ledger($this->store->ledgerFile(),$userId,$profile->get('profile_id'));
                 try {
                     $engine=new Reconciler();

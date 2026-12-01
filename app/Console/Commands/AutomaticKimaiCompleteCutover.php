@@ -18,7 +18,8 @@ final class AutomaticKimaiCompleteCutover extends Command
     protected $signature='automatic-kimai:complete-cutover
         {--native-upgrade : Verify an old native installation with no legacy history}
         {--legacy-cache= : Frozen final Python SQLite snapshot}
-        {--verified-exclusive-writer : Operator independently verified that no legacy publisher can write}';
+        {--verified-exclusive-writer : Operator independently verified that no legacy publisher can write}
+        {--resume-publication : Explicitly resume a previously suspended legacy writer}';
 
     protected $description='Record an operator-verified native upgrade or reconciled legacy writer handoff';
 
@@ -44,6 +45,10 @@ final class AutomaticKimaiCompleteCutover extends Command
                     throw new RuntimeException('Kimai account or timezone mismatch');
                 }
                 $api->validateCatalog($profile);
+                $held=$store->legacyPublicationHeld();
+                if ($held && ($native||!$this->option('resume-publication'))) {
+                    throw new RuntimeException('Previously suspended legacy publication requires explicit verified resumption');
+                }
                 if ($native) {
                     // Cannot override actual imported history, pending or
                     // completed migration records with a native declaration.
@@ -63,8 +68,10 @@ final class AutomaticKimaiCompleteCutover extends Command
                     if (!hash_equals($digest,LegacyCutoverAudit::snapshotDigest($source))) {
                         throw new RuntimeException('Frozen snapshot changed during remote verification');
                     }
+                    $store->retireLegacyWriterAuthorization();
                     $store->write('cutover.json',[
-                        'writer'=>'php','supervised_cutover_completed'=>true,
+                        // Old releases deliberately cannot accept this format.
+                        'writer'=>PublicationGate::WRITER_FORMAT,'supervised_cutover_completed'=>true,
                         'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
                         'verified_user_id'=>$me['id'],'profile_id'=>$profile->get('profile_id'),
                         'history_snapshot_sha256'=>$digest,'snapshot_digest_format'=>'sqlite_files_v1',
@@ -72,6 +79,7 @@ final class AutomaticKimaiCompleteCutover extends Command
                         'connection_generation'=>$store->legacyHandoffGeneration(),
                         'import_revisions'=>LegacyImportRevision::read($store),
                     ]);
+                    if ($held)$store->releaseLegacyPublicationHold();
                 }
                 $this->line('CUTOVER_VERIFIED kimai_writes=0');
                 return self::SUCCESS;

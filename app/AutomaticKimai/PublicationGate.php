@@ -10,6 +10,9 @@ use RuntimeException;
 /** Automatic consent is separate from the one-time legacy writer handoff. */
 final class PublicationGate
 {
+    public const WRITER_FORMAT='php-v2';
+    public const HELD_MESSAGE='A publicação legada está suspensa. Solicite ao responsável pela implantação a retomada verificada.';
+
     public static function assertReady(LocalStore $store,Profile $profile,
                                        array $credentials,int $userId): void
     {
@@ -24,6 +27,7 @@ final class PublicationGate
     public static function assertManualReady(LocalStore $store,Profile $profile,int $userId): void
     {
         if ($userId<1)throw new RuntimeException('Invalid Kimai identity');
+        if ($store->legacyPublicationHeld())throw new RuntimeException(self::HELD_MESSAGE);
         if (self::requiresLegacyCutover($store)) {
             self::assertLegacyCutoverReady($store,$profile,$userId);
         } elseif (!self::hasNativeOrigin($store)) {
@@ -93,11 +97,12 @@ final class PublicationGate
     /** Operator preflight must require a real, identity-bound handoff. */
     public static function assertLegacyCutoverReady(LocalStore $store,Profile $profile,int $userId): void
     {
+        if ($store->legacyPublicationHeld())throw new RuntimeException(self::HELD_MESSAGE);
         $state=$store->read('cutover.json');
         $generation=$store->legacyHandoffGeneration();
         if (($state['connection_generation']??null)!==$generation ||
             ($state['import_revisions']??null)!==LegacyImportRevision::read($store) ||
-            ($state['writer']??null)!=='php' ||
+            !in_array($state['writer']??null,['php',self::WRITER_FORMAT],true) ||
             ($state['supervised_cutover_completed']??null)!==true ||
             ($state['legacy_publisher_stopped']??null)!==true ||
             ($state['history_caught_up']??null)!==true ||

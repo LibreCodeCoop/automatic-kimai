@@ -120,6 +120,7 @@ final class ManualTime
             $store,$profile,$api,$user,$window,$day,$basis
         ) {
             PublicationGate::assertManualReady($store,$profile,$user);
+            $store->retireLegacyWriterAuthorization();
             $ledger=new Ledger($store->ledgerFile(),$user,$profile->get('profile_id'));
             try {
                 $pending=$ledger->pending();

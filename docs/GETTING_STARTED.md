@@ -132,16 +132,23 @@ bem-sucedida invalida a autorização anterior mesmo que se retorne ao
 endereço original. Uma falha ao salvar a conexão não invalida a autorização
 da conexão que permaneceu configurada.
 
-A antiga flag de escrita não é mais uma configuração funcional. Um valor
-já habilitado pode permanecer exclusivamente dentro do arquivo de
-credenciais criptografado para permitir rollback compatível, sem ser
-consultado pela aplicação atual ou sincronizado com outros computadores.
-Uma alteração de endereço remove essa compatibilidade. Versões antigas
-não compreendem as revisões transacionais. Antes de retornar a uma versão
-anterior, desative a publicação, verifique a exclusividade do publicador
-e reconcilie os
-lançamentos feitos desde o backup. Nunca reative um publicador antigo para
-contornar um bloqueio.
+A antiga flag de escrita não é mais uma configuração funcional. Uma
+instalação nova não precisa dela. Se uma instalação já possuía migração
+concluída com a escrita explicitamente desativada, o bloqueio é preservado
+como estado privado de migração, inclusive ao salvar ou restaurar as
+configurações. Não é copiado para outro computador. Para retomar essa
+publicação, o responsável deve repetir a conclusão verificada do cutover
+com a opção adicional `--resume-publication`.
+
+As credenciais obsoletas de escrita são retiradas ao salvar configurações,
+antes de publicar e antes de gravar alterações no histórico importado.
+O novo marcador de migração não é aceito pelo publicador antigo. Não há
+rollback de código com autorização de escrita preservada: antes de
+retornar a uma versão anterior, desative a publicação, verifique a
+exclusividade do publicador e reconcilie os lançamentos feitos desde o
+backup. Restaurar um backup anterior de credenciais e histórico também
+restaura os controles daquela versão e requer nova reconciliação.
+Nunca reative um publicador antigo para contornar um bloqueio.
 
 A ativação de publicadores automáticos, inclusive o agendamento de
 aprovações, exige consentimento vigente. Salvar uma nova configuração da

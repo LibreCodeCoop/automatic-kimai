@@ -172,7 +172,7 @@ final class ManualPublicationTest extends TestCase
         self::assertSame(1,$this->state()['post_count']);
     }
 
-    public function test_existing_enabled_flag_is_preserved_only_as_inert_rollback_metadata(): void
+    public function test_existing_enabled_flag_is_retired_before_settings_changes_and_publication(): void
     {
         $this->connect();
         $this->store->write('cutover.json',[
@@ -188,7 +188,8 @@ final class ManualPublicationTest extends TestCase
         $this->store->saveCredentials(['GITHUB_TOKEN'=>'fixture-github-token']);
         $this->store->disconnectGitHub();
         $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
-        self::assertSame('true',$stored['KIMAI_WRITE_ENABLED']);
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
+        self::assertFalse($this->store->legacyPublicationHeld());
         self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$this->store->credentials());
         self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',
             \App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true)['credentials']);
@@ -197,6 +198,52 @@ final class ManualPublicationTest extends TestCase
         self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
         self::assertTrue($this->store->read('cutover.json')['supervised_cutover_completed']);
         self::assertNotNull($this->store->legacyHandoffGeneration());
+    }
+
+    public function test_completed_legacy_handoff_with_old_false_flag_remains_suspended(): void
+    {
+        $this->connect();
+        $marker=$this->verifiedHandoff();
+        $this->store->write('cutover.json',$marker);
+        $path=$this->store->root().'/secrets.enc';
+        $old=array_replace($this->store->credentials(),['KIMAI_WRITE_ENABLED'=>'false']);
+        file_put_contents($path,Crypt::encryptString(json_encode($old,JSON_THROW_ON_ERROR)));
+        self::assertTrue($this->store->legacyPublicationHeld());
+        $this->get('http://localhost/?view=manual')->assertOk()->assertSee(PublicationGate::HELD_MESSAGE);
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        $this->store->saveCredentials(['GITHUB_TOKEN'=>'fixture-token']);
+        $this->store->disconnectGitHub();
+        $this->connect();
+        $snapshot=\App\AutomaticKimai\SettingsSnapshot::fromStore($this->store,true);
+        self::assertArrayNotHasKey('legacy_publication_hold',$snapshot['credentials']);
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$snapshot['credentials']);
+        \App\AutomaticKimai\SettingsSnapshot::restore($this->store,$snapshot);
+        self::assertTrue($this->store->legacyPublicationHeld());
+        self::assertSame($marker,$this->store->read('cutover.json'));
+        $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
+        self::assertTrue($stored['legacy_publication_hold']);
+        self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',[
+            '--native-upgrade'=>true,'--verified-exclusive-writer'=>true,'--resume-publication'=>true,
+        ]));
+        $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+        self::assertSame(0,$this->state()['post_count']);
+    }
+
+    public function test_real_manual_publication_retires_old_true_flag_even_without_saving_settings(): void
+    {
+        $this->connect();
+        $this->store->write('cutover.json',$this->verifiedHandoff());
+        $path=$this->store->root().'/secrets.enc';
+        file_put_contents($path,Crypt::encryptString(json_encode(array_replace(
+            $this->store->credentials(),['KIMAI_WRITE_ENABLED'=>'true']
+        ),JSON_THROW_ON_ERROR)));
+        $this->post('http://localhost/manual',$this->entry())
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('ok');
+        $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+        self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
+        self::assertFalse($this->store->legacyPublicationHeld());
+        self::assertSame(1,$this->state()['post_count']);
     }
 
     public function test_automatic_cycle_aborts_if_setup_revokes_consent_before_write_lock(): void
@@ -446,6 +493,22 @@ final class ManualPublicationTest extends TestCase
             self::assertSame(0,Artisan::call('automatic-kimai:import-legacy',[
                 '--legacy-cache'=>$source,'--apply-import'=>true,
             ]));
+            // A suspended pre-upgrade handoff cannot be resumed just by
+            // revalidating its history. The operator must explicitly resume.
+            $this->store->write('cutover.json',$this->verifiedHandoff());
+            $path=$this->store->root().'/secrets.enc';
+            file_put_contents($path,Crypt::encryptString(json_encode(array_replace(
+                $this->store->credentials(),['KIMAI_WRITE_ENABLED'=>'false']
+            ),JSON_THROW_ON_ERROR)));
+            self::assertTrue($this->store->legacyPublicationHeld());
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            self::assertTrue($this->store->legacyPublicationHeld());
+            self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',$options+['--resume-publication'=>true]));
+            self::assertFalse($this->store->legacyPublicationHeld());
+            self::assertSame(PublicationGate::WRITER_FORMAT,$this->store->read('cutover.json')['writer']);
+            $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+            self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
+            self::assertArrayNotHasKey('legacy_publication_hold',$stored);
             self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',$options));
             PublicationGate::assertLegacyCutoverReady($this->store,$this->store->profile(),1);
             $this->connect(str_replace('127.0.0.1','localhost',$this->url));
