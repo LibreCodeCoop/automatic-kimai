@@ -1,5 +1,14 @@
 <section><h2>Informar horas manualmente</h2>
 <p class="muted">Registre horas trabalhadas, inclusive reuniões e atividades presenciais. Informe os horários reais. Caso tenha feito uma pausa, use o campo opcional para descontá-la. O faturamento dos clientes é tratado separadamente no sistema financeiro.</p>
+@if($publicationDiagnostic)
+<div class="notice" role="alert"><p>{{$publicationDiagnostic}}</p></div>
+@endif
+@if($needsNativeConfirmation)
+<div class="notice" role="status">
+<p><strong>Verificação única de instalação antiga, restaurada ou com conexão alterada</strong></p>
+<p>Esta instalação ainda não possui autorização local para a conexão Kimai atual. Solicite ao responsável pela implantação a verificação de que não há publicador Python ativo para esta conta e a regularização da origem local. Não é necessário configurar uma flag de escrita.</p>
+</div>
+@endif
 <form method="post" action="{{route('kimai.manual')}}">@csrf
 <div class="grid">
 <div><label>Data (AAAA-MM-DD)</label><input type="date" name="day" required></div>
@@ -16,6 +25,6 @@
 </div>
 </details>
 <label><input type="checkbox" name="confirmed" value="1"> Confirmo que realizei pessoalmente o trabalho, excluindo pausas e execução autônoma da IA.</label>
-<button type="submit">Registrar horas no Kimai</button>
+<button type="submit" @disabled($publicationDiagnostic!==null || $needsNativeConfirmation)>Registrar horas no Kimai</button>
 </form>
 </section>

@@ -87,9 +87,9 @@ final class SyncEngine
         return $captured;
     }
 
-    private function external(Profile $profile,array $creds,DateTimeImmutable $now): array
+    private function external(Profile $profile,array $creds,DateTimeImmutable $now,?array $enabled=null): array
     {
-        $enabled=$this->store->sources();
+        $enabled??=$this->store->sources();
         $http=$this->providers??new HttpTransport();
         $sources=['activitywatch'=>'local'];
         $nextcloudReady=!empty($creds['NEXTCLOUD_URL']) &&
@@ -292,10 +292,12 @@ final class SyncEngine
 
     private function runLocked(bool $apply,bool $captureOnly,?DateTimeImmutable $now): array
     {
-        $profile=$this->store->profile();
-        if ($profile===null)throw new RuntimeException('Set up the Kimai account before synchronizing');
+        $settings=$this->store->publicationSettings();
+        if ($settings['profile']===null)throw new RuntimeException('Set up the Kimai account before synchronizing');
+        $profile=new Profile($settings['profile']);
+        $creds=$settings['credentials'];
         $clock=($now??new DateTimeImmutable('now',$profile->zone))->setTimezone($profile->zone);
-        $sourceOpts=$this->store->sources();
+        $sourceOpts=$settings['sources'];
         if (!$sourceOpts['activitywatch'])throw new RuntimeException('ActivityWatch required');
         $previous=$this->store->status();
         $lookback=$profile->get('lookback_days');
@@ -319,16 +321,14 @@ final class SyncEngine
                 $status['result']='capture_only';
                 return $status;
             }
-            $creds=$this->store->credentials();
-            // Even explicit --apply cannot write without the supervised
-            // production handoff, bound to this account and an imported ledger.
+            // Explicit --apply still requires profile-level automatic consent.
             if ($apply && !$profile->allowsAutomaticPublication()) {
                 throw new RuntimeException('Automatic preview is not enabled for this profile');
             }
             if (empty($creds['KIMAI_BASE_URL'])||empty($creds['KIMAI_API_TOKEN'])) {
                 throw new RuntimeException('Kimai URL or individual API token missing');
             }
-            $sources=$this->external($profile,$creds,$clock);
+            $sources=$this->external($profile,$creds,$clock,$sourceOpts);
             $api=$this->kimai??new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
             $me=$api->me();
             $userId=$me['id']??null;
@@ -336,7 +336,6 @@ final class SyncEngine
                 throw new RuntimeException('Kimai profile or timezone does not match');
             }
             if ($apply) {
-                PublicationGate::assertReady($this->store,$profile,$creds,$userId);
                 if ($sourceOpts['nextcloud_calendar'] &&
                     ($sources['nextcloud_calendar']['status']??null)!=='ok') {
                     throw new RuntimeException('Calendar unavailable; automatic write blocked');
@@ -348,16 +347,16 @@ final class SyncEngine
                 $days[]=$clock->modify('-'.$i.' days')->format('Y-m-d');
             }
             $remote=$api->timesheets($userId,$days,$profile->zone);
-            $lockPath=$this->store->root().'/daily.lock';
-            if (is_link($lockPath))throw new RuntimeException('Symlinked lock forbidden');
-            $lock=fopen($lockPath,'c');
-            if (!$lock)throw new RuntimeException('Cannot acquire private reconciliation lock');
-            chmod($lockPath,0600);
-            if (!flock($lock,LOCK_EX|LOCK_NB)) {
-                fclose($lock);
-                throw new RuntimeException('Another reconciliation is running');
-            }
-            try {
+            return $this->store->withPublicationLock(function () use (
+                $settings,$apply,$profile,$creds,$userId,$api,$days,$sources,$clock,$remote,&$status
+            ) {
+                // Setup or restore may have changed policy while network reads
+                // were running. Revalidate under the same lock as settings writes.
+                $this->store->assertPublicationSettings($settings);
+                if ($apply) {
+                    PublicationGate::assertReady($this->store,$profile,$creds,$userId);
+                    $this->store->retireLegacyWriterAuthorization();
+                }
                 $ledger=new Ledger($this->store->ledgerFile(),$userId,$profile->get('profile_id'));
                 try {
                     $engine=new Reconciler();
@@ -610,7 +609,7 @@ final class SyncEngine
                     $status['last_successful_utc']=$clock->setTimezone(new DateTimeZone('UTC'))->format('c');
                     return $status;
                 } finally {$ledger->close();}
-            } finally {flock($lock,LOCK_UN);fclose($lock);}
+            });
         } catch (Throwable $e) {
             $status['result']='failed_retry_next_cycle';
             $status['error_type']=$e::class;

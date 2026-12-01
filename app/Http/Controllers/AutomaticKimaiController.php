@@ -11,6 +11,7 @@ use App\AutomaticKimai\NextcloudDesktopDiscovery;
 use App\AutomaticKimai\NextcloudLoginFlow;
 use App\AutomaticKimai\ManualTime;
 use App\AutomaticKimai\Profile;
+use App\AutomaticKimai\PublicationGate;
 use App\AutomaticKimai\ReviewQueue;
 use App\AutomaticKimai\SyncEngine;
 use DateTimeImmutable;
@@ -141,7 +142,21 @@ final class AutomaticKimaiController extends Controller
             }
             $calendar=WeeklyCalendar::decorate($calendar);
         }
+        $needsNativeConfirmation=false;
+        $publicationDiagnostic=null;
+        if ($view==='manual' && $this->store->profile()!==null) {
+            try {
+                $needsNativeConfirmation=PublicationGate::needsNativeConfirmation($this->store);
+                if ($this->store->legacyPublicationHeld())$publicationDiagnostic=PublicationGate::HELD_MESSAGE;
+            } catch (Throwable) {
+                // No raw SQLite paths/errors; never offer confirmation when
+                // the state cannot be inspected safely.
+                $publicationDiagnostic='Não foi possível verificar o estado da migração ou o histórico local. A publicação está bloqueada. Solicite a verificação do banco de dados ao responsável pela implantação.';
+            }
+        }
         return view('automatic-kimai.dashboard',[
+            'needsNativeConfirmation'=>$needsNativeConfirmation,
+            'publicationDiagnostic'=>$publicationDiagnostic,
             'reviewRows'=>$reviewRows,
             'calendar'=>$calendar,
             'settingsSyncStatus'=>$view==='settings_sync' ?
@@ -176,40 +191,45 @@ final class AutomaticKimaiController extends Controller
             'work_domains'=>'nullable|string|max:2000',
         ]);
         try {
-            $original=$this->store->credentials();
-            $token=$data['kimai_token']??'';
-            if ($token==='')$token=$original['KIMAI_API_TOKEN']??'';
-            if ($token==='')throw new RuntimeException('Create an individual Kimai API token before saving');
-            $domains=array_values(array_filter(array_map(
-                static fn($x)=>strtolower(trim($x)),
-                explode(',',(string)($data['work_domains']??'')))));
-            // Do not wipe explicitly approved Telegram conversation labels
-            // when the Kimai connection form is saved again.
-            $currentProfile=$this->store->profile();
-            $profile=new Profile(array_replace($currentProfile?->toArray()??[],[
-                'profile_id'=>$data['profile_id'],'timezone'=>$data['timezone'],
-                'customer_id'=>(int)$data['customer_id'],
-                'project_id'=>(int)$data['project_id'],
-                'activity_id'=>(int)$data['activity_id'],
-                'work_domains'=>$domains,
-                'sync_mode'=>'review_only',
-                'allow_auto_nonbillable_preview'=>false,
-            ]));
-            $api=new KimaiClient($data['kimai_url'],$token);
-            $me=$api->me();
-            if (($me['timezone']??null)!==$profile->get('timezone') ||
-                !is_int($me['id']??null)) {
-                throw new RuntimeException('Timezone differs from the Kimai account settings');
-            }
-            $api->validateCatalog($profile);
-            $this->store->saveCredentials([
-                'KIMAI_BASE_URL'=>$data['kimai_url'],
-                'KIMAI_API_TOKEN'=>$token,
-                'KIMAI_WRITE_ENABLED'=>'false',
-                'KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
-            ]);
-            $this->store->saveProfile($profile);
-            return back()->with('ok','Kimai connection and profile verified. The application remains read-only.');
+            $this->store->withPublicationLock(function () use ($data) {
+                $original=$this->store->credentials();
+                $token=$data['kimai_token']??'';
+                if ($token==='')$token=$original['KIMAI_API_TOKEN']??'';
+                if ($token==='')throw new RuntimeException('Create an individual Kimai API token before saving');
+                $domains=array_values(array_filter(array_map(
+                    static fn($x)=>strtolower(trim($x)),
+                    explode(',',(string)($data['work_domains']??'')))));
+                // Do not wipe explicitly approved Telegram conversation labels
+                // when the Kimai connection form is saved again.
+                $currentProfile=$this->store->profile();
+                $profile=new Profile(array_replace($currentProfile?->toArray()??[],[
+                    'profile_id'=>$data['profile_id'],'timezone'=>$data['timezone'],
+                    'customer_id'=>(int)$data['customer_id'],
+                    'project_id'=>(int)$data['project_id'],
+                    'activity_id'=>(int)$data['activity_id'],
+                    'work_domains'=>$domains,
+                    'sync_mode'=>'review_only',
+                    'allow_auto_nonbillable_preview'=>false,
+                ]));
+                $api=new KimaiClient($data['kimai_url'],$token);
+                $me=$api->me();
+                if (($me['timezone']??null)!==$profile->get('timezone') ||
+                    !is_int($me['id']??null)||$me['id']<1) {
+                    throw new RuntimeException('Timezone differs from the Kimai account settings');
+                }
+                $api->validateCatalog($profile);
+                $fresh=$this->store->isFreshInstallation();
+                $this->store->saveCredentials([
+                    'KIMAI_BASE_URL'=>$data['kimai_url'],
+                    'KIMAI_API_TOKEN'=>$token,
+                    'KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
+                ]);
+                $this->store->saveProfile($profile);
+                // Never leave an unbound native marker if the first
+                // credential or profile save fails.
+                if ($fresh)PublicationGate::confirmNativeOrigin($this->store,$me['id'],true);
+            });
+            return back()->with('ok','Conexão e perfil Kimai verificados. A publicação automática continua desativada.');
         } catch(Throwable $e) {
             return back()->withErrors(['setup'=>$e->getMessage()]);
         }
@@ -314,46 +334,44 @@ final class AutomaticKimaiController extends Controller
             'schedule_source'=>'required|string|max:150',
             'attended'=>'accepted',
         ]);
-        $profile=$this->store->profile();
-        if (!$profile)return back()->withErrors(['attendance'=>'Conecte sua conta antes de registrar presença']);
         try {
-            $breaks=[];
-            foreach (explode(',',(string)($input['breaks']??'')) as $text) {
-                $text=trim($text);
-                if ($text==='')continue;
-                if (!preg_match('/^([01]\\d|2[0-3]):[0-5]\\d-([01]\\d|2[0-3]):[0-5]\\d$/D',$text)) {
-                    throw new RuntimeException('Cada pausa deve ser informada no formato 12:00-13:00');
+            return $this->store->withPublicationLock(function () use ($input) {
+                $profile=$this->store->profile();
+                if (!$profile)throw new RuntimeException('Conecte sua conta antes de registrar presença');
+                $breaks=[];
+                foreach (explode(',',(string)($input['breaks']??'')) as $text) {
+                    $text=trim($text);
+                    if ($text==='')continue;
+                    if (!preg_match('/^([01]\\d|2[0-3]):[0-5]\\d-([01]\\d|2[0-3]):[0-5]\\d$/D',$text)) {
+                        throw new RuntimeException('Cada pausa deve ser informada no formato 12:00-13:00');
+                    }
+                    $breaks[]=explode('-',$text);
                 }
-                $breaks[]=explode('-',$text);
-            }
-            if (!empty($input['pause_start']) && !empty($input['pause_end'])) {
-                $breaks[]=[$input['pause_start'],$input['pause_end']];
-            }
-            $sections=ManualTime::attendanceSegments($profile,[
-                'day'=>$input['day'],'start'=>$input['start'],'end'=>$input['end'],
-                'breaks'=>$breaks,'label'=>$input['label'],
-                'schedule_source'=>$input['schedule_source'],
-                'attendance_attested'=>true,
-            ],new DateTimeImmutable('now',$profile->zone));
-            $creds=$this->store->credentials();
-            $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
-            $user=$api->me()['id']??null;
-            if (!is_int($user)||$user<1)throw new RuntimeException('Kimai account unavailable');
-            \App\AutomaticKimai\PublicationGate::assertManualReady(
-                $this->store,$profile,$creds,$user);
-            $created=[];$manual=new ManualTime();
-            foreach ($sections as [$start,$end]) {
-                // Each subinterval is independently idempotent. If a later
-                // segment fails, an explicit retry does not double-post
-                // those already confirmed.
-                $result=$manual->submit($profile,$api,$this->store->ledgerFile(),
-                    true,$input['day'],$start,$end,$input['label'],true,
-                    new DateTimeImmutable('now',$profile->zone),
-                    'reported_attendance_scheduled_bounds');
-                $created[]=(int)$result['remote_id'];
-            }
-            return back()->with('ok','Presença registrada no Kimai. IDs: '.
-                implode(', ',$created));
+                if (!empty($input['pause_start']) && !empty($input['pause_end'])) {
+                    $breaks[]=[$input['pause_start'],$input['pause_end']];
+                }
+                $sections=ManualTime::attendanceSegments($profile,[
+                    'day'=>$input['day'],'start'=>$input['start'],'end'=>$input['end'],
+                    'breaks'=>$breaks,'label'=>$input['label'],
+                    'schedule_source'=>$input['schedule_source'],
+                    'attendance_attested'=>true,
+                ],new DateTimeImmutable('now',$profile->zone));
+                $creds=$this->store->credentials();
+                $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
+                $created=[];$manual=new ManualTime();
+                foreach ($sections as [$start,$end]) {
+                    // Each subinterval is independently idempotent. If a later
+                    // segment fails, an explicit retry does not double-post
+                    // those already confirmed.
+                    $result=$manual->submit($profile,$api,$this->store,
+                        true,$input['day'],$start,$end,$input['label'],true,
+                        new DateTimeImmutable('now',$profile->zone),
+                        'reported_attendance_scheduled_bounds');
+                    $created[]=(int)$result['remote_id'];
+                }
+                return back()->with('ok','Presença registrada no Kimai. IDs: '.
+                    implode(', ',$created));
+            });
         } catch(Throwable $e) {
             return back()->withErrors(['attendance'=>$e->getMessage()]);
         }
@@ -408,33 +426,31 @@ final class AutomaticKimaiController extends Controller
             'pause_end'=>'nullable|date_format:H:i|required_with:pause_start',
             'confirmed'=>'accepted',
         ]);
-        $profile=$this->store->profile();
-        if (!$profile)return back()->withErrors(['manual'=>'Configure Kimai first']);
-        $creds=$this->store->credentials();
         try {
-            $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
-            $user=$api->me()['id']??null;
-            if (!is_int($user)||$user<1)throw new RuntimeException('Kimai account unavailable');
-            \App\AutomaticKimai\PublicationGate::assertManualReady(
-                $this->store,$profile,$creds,$user);
-            $now=new DateTimeImmutable('now',$profile->zone);
-            $segments=[[$data['start'],$data['end']]];
-            if (!empty($data['pause_start']) && !empty($data['pause_end'])) {
-                $segments=ManualTime::attendanceSegments($profile,[
-                    'day'=>$data['day'],'start'=>$data['start'],'end'=>$data['end'],
-                    'label'=>$data['task'],
-                    'breaks'=>[[$data['pause_start'],$data['pause_end']]],
-                    'schedule_source'=>'Horários declarados pelo usuário',
-                    'attendance_attested'=>true,
-                ],$now);
-            }
-            $ids=[];$manual=new ManualTime();
-            foreach ($segments as [$start,$end]) {
-                $result=$manual->submit($profile,$api,$this->store->ledgerFile(),
-                    true,$data['day'],$start,$end,$data['task'],true,$now);
-                $ids[]=(int)$result['remote_id'];
-            }
-            return back()->with('ok','Horas registradas no Kimai. IDs: '.implode(', ',$ids));
+            return $this->store->withPublicationLock(function () use ($data) {
+                $profile=$this->store->profile();
+                if (!$profile)throw new RuntimeException('Configure Kimai first');
+                $creds=$this->store->credentials();
+                $api=new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
+                $now=new DateTimeImmutable('now',$profile->zone);
+                $segments=[[$data['start'],$data['end']]];
+                if (!empty($data['pause_start']) && !empty($data['pause_end'])) {
+                    $segments=ManualTime::attendanceSegments($profile,[
+                        'day'=>$data['day'],'start'=>$data['start'],'end'=>$data['end'],
+                        'label'=>$data['task'],
+                        'breaks'=>[[$data['pause_start'],$data['pause_end']]],
+                        'schedule_source'=>'Horários declarados pelo usuário',
+                        'attendance_attested'=>true,
+                    ],$now);
+                }
+                $ids=[];$manual=new ManualTime();
+                foreach ($segments as [$start,$end]) {
+                    $result=$manual->submit($profile,$api,$this->store,
+                        true,$data['day'],$start,$end,$data['task'],true,$now);
+                    $ids[]=(int)$result['remote_id'];
+                }
+                return back()->with('ok','Horas registradas no Kimai. IDs: '.implode(', ',$ids));
+            });
         } catch(Throwable $e) {
             return back()->withErrors(['manual'=>$e->getMessage()]);
         }

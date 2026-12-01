@@ -6,7 +6,7 @@ This plan applies to **any user, organization, Kimai instance or operating syste
 
 | Day | Scenario | Acceptance criteria |
 | --- | --- | --- |
-| 1 | Install and connect | Individual Kimai account verified, no hard-coded customer/project; default remains read-only |
+| 1 | Install and connect | Individual Kimai account verified, no hard-coded customer/project; confirmed manual entry works without legacy state; automatic publication is disabled by default |
 | 2 | Local activity detection | AFK, screen locks and private windows do not silently become work hours |
 | 3 | Restart/offline | Collectors recover persisted ActivityWatch evidence; no time invented during shutdown |
 | 4 | Fragmented activities | Pauses and unverified context generate review items, not automatic labor |

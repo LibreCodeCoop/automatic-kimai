@@ -49,6 +49,26 @@ jobs:
           test ! -f .env.production
           test ! -d node_modules
 
+  windows-manual-publication:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: curl, dom, fileinfo, mbstring, openssl, pdo_sqlite, sodium, sqlite3, xml, zip
+          coverage: none
+          tools: composer:v2
+      - name: Install PHP dependencies
+        run: composer install --no-scripts --no-interaction --prefer-dist --no-progress
+      - name: Initialize test key
+        run: |
+          Copy-Item .env.example .env
+          php artisan key:generate --no-interaction
+          php artisan package:discover --no-ansi
+      - name: Fresh-install and legacy publication regression
+        run: php vendor/bin/phpunit --no-coverage --filter 'PublicationGateTest|ManualPublicationTest'
+
   electron-vite:
     runs-on: ubuntu-24.04
     defaults:

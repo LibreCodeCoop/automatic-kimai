@@ -97,9 +97,9 @@ final class ManualTime
 
     /**
      * Performs one human-confirmed Kimai preview with serialized ledger.
-     * No manual write happens unless settings explicitly enable manual posting.
+     * No manual write happens without confirmation and caller authorization.
      */
-    public function submit(Profile $profile,KimaiClient $api,string $ledgerFile,
+    public function submit(Profile $profile,KimaiClient $api,LocalStore $store,
                            bool $manualEnabled,string $day,string $start,string $end,
                            string $task,bool $confirmed,DateTimeImmutable $now,
                            string $basis='worker_explicit_confirmation'): array
@@ -116,18 +116,12 @@ final class ManualTime
             throw new RuntimeException('Kimai account/timezone does not match local profile');
         }
         $api->validateCatalog($profile);
-        $lockName=dirname($ledgerFile).'/daily.lock';
-        if (!is_dir(dirname($lockName)))mkdir(dirname($lockName),0700,true);
-        if (is_link($lockName))throw new RuntimeException('Symlinked synchronization lock forbidden');
-        $lock=fopen($lockName,'c');
-        if (!$lock)throw new RuntimeException('Cannot acquire local synchronization lock');
-        chmod($lockName,0600);
-        if (!flock($lock,LOCK_EX|LOCK_NB)) {
-            fclose($lock);
-            throw new RuntimeException('Another synchronization is running');
-        }
-        try {
-            $ledger=new Ledger($ledgerFile,$user,$profile->get('profile_id'));
+        return $store->withPublicationLock(function () use (
+            $store,$profile,$api,$user,$window,$day,$basis
+        ) {
+            PublicationGate::assertManualReady($store,$profile,$user);
+            $store->retireLegacyWriterAuthorization();
+            $ledger=new Ledger($store->ledgerFile(),$user,$profile->get('profile_id'));
             try {
                 $pending=$ledger->pending();
                 $days=[$day];
@@ -159,8 +153,6 @@ final class ManualTime
                     'billable'=>false,'payroll_approved'=>false
                 ]);
             } finally {$ledger->close();}
-        } finally {
-            flock($lock,LOCK_UN);fclose($lock);
-        }
+        });
     }
 }

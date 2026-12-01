@@ -12,10 +12,13 @@ use RuntimeException;
  */
 final class LocalStore
 {
+    private const RESUME_PENDING='legacy-resume-pending.json';
     private string $root;
+    private readonly PrivateStorageDurability $durability;
 
-    public function __construct(?string $root=null)
+    public function __construct(?string $root=null,?PrivateStorageDurability $durability=null)
     {
+        $this->durability=$durability??new PrivateStorageDurability();
         $this->root=rtrim($root??storage_path('app/private/automatic-kimai'),'/');
         $this->ensure($this->root);
     }
@@ -132,12 +135,36 @@ final class LocalStore
         return $raw===[]?null:new Profile($raw);
     }
 
-    public function saveProfile(Profile $profile): void
+    /** Serialize settings changes with all Kimai publication and reconciliation. */
+    private mixed $publicationLock=null;
+
+    public function withPublicationLock(callable $operation): mixed
     {
-        $this->write('profile.json',$profile->toArray());
+        if (is_resource($this->publicationLock))return $operation();
+        $path=$this->path('daily.lock');
+        $lock=fopen($path,'c');
+        if (!$lock)throw new RuntimeException('Cannot acquire private reconciliation lock');
+        chmod($path,0600);
+        if (!flock($lock,LOCK_EX|LOCK_NB)) {
+            fclose($lock);
+            throw new RuntimeException('Another reconciliation is running');
+        }
+        $this->publicationLock=$lock;
+        try {return $operation();}
+        finally {
+            $this->publicationLock=null;
+            flock($lock,LOCK_UN);
+            fclose($lock);
+        }
     }
 
-    public function credentials(): array
+    public function saveProfile(Profile $profile): void
+    {
+        $this->withPublicationLock(fn()=>$this->write('profile.json',$profile->toArray()));
+    }
+
+    /** Read device-local credentials, including private migration metadata. */
+    private function storedCredentials(): array
     {
         $path=$this->path('secrets.enc');
         if (!is_file($path))return [];
@@ -150,54 +177,207 @@ final class LocalStore
         return $data;
     }
 
+    public function credentials(): array
+    {
+        $data=$this->storedCredentials();
+        // Private migration metadata is never a portable credential or setting.
+        unset($data['KIMAI_WRITE_ENABLED'],$data['legacy_handoff_generation'],$data['legacy_publication_hold']);
+        return $data;
+    }
+
+    /** An old false value is ambiguous only for an already-completed
+     * legacy handoff. Preserve that hold rather than silently enabling it.
+     * Fresh setup defaults must not create a new publication requirement. */
+    public function legacyPublicationHeld(): bool
+    {
+        // A pending resume survives interruption between replacing the
+        // credentials and durably completing the verified handoff.
+        $pending=$this->root.'/'.self::RESUME_PENDING;
+        return file_exists($pending)||is_link($pending)||
+            $this->hasLegacyHold($this->storedCredentials());
+    }
+
+    private function hasLegacyHold(array $credentials): bool
+    {
+        if (($credentials['legacy_publication_hold']??false)===true)return true;
+        if (($credentials['KIMAI_WRITE_ENABLED']??null)!=='false')return false;
+        $marker=$this->read('cutover.json');
+        return ($marker['writer']??null)==='php' &&
+            ($marker['supervised_cutover_completed']??null)===true;
+    }
+
+    private function retireWriterFlag(array $credentials): array
+    {
+        if ($this->hasLegacyHold($credentials))$credentials['legacy_publication_hold']=true;
+        unset($credentials['KIMAI_WRITE_ENABLED']);
+        return $credentials;
+    }
+
+    /** Must precede any migration commit or real publication. Old versions
+     * cannot authorize writes using these retired credentials. On POSIX,
+     * flush the containing directory before any SQLite history commit. */
+    public function retireLegacyWriterAuthorization(): void
+    {
+        $this->withPublicationLock(function () {
+            $old=$this->storedCredentials();
+            $next=$this->retireWriterFlag($old);
+            if ($next!==$old)$this->replaceCredentials($next,true);
+            elseif (DIRECTORY_SEPARATOR==='/'&&is_file($this->path('secrets.enc'))) {
+                // Also cover an earlier rename whose directory sync failed.
+                $this->syncCredentialDirectory();
+            }
+        });
+    }
+
+    /** Called only after an explicit, verified operator handoff. */
+    public function releaseLegacyPublicationHold(): void
+    {
+        $this->withPublicationLock(function () {
+            $pending=$this->path(self::RESUME_PENDING);
+            // Establish a durable veto before removing the credential hold.
+            // A retry is safe even when the credentials were already replaced.
+            $this->write(self::RESUME_PENDING,['pending'=>true]);
+            $this->durability->file($pending);
+            $this->durability->file($this->path('cutover.json'));
+            $this->syncCredentialDirectory();
+            $old=$this->storedCredentials();
+            $next=$this->retireWriterFlag($old);
+            unset($next['legacy_publication_hold']);
+            if ($next!==$old)$this->replaceCredentials($next,true);
+            else {
+                $this->durability->file($this->path('secrets.enc'));
+                $this->syncCredentialDirectory();
+            }
+            // Both authorization and credentials are durable now. All failures
+            // before this unlink leave the pending veto active.
+            if (!unlink($pending))throw new RuntimeException('Cannot finish legacy publication resume');
+            try {
+                $this->syncCredentialDirectory();
+            } catch (\Throwable $e) {
+                // The unlink is visible but might not survive power loss.
+                // It is safe to retry; do not claim that publication is blocked.
+                throw new LegacyResumeIndeterminate('Verified resume persisted; final unblock durability uncertain',0,$e);
+            }
+        });
+    }
+
+    /** Private connection epoch, never part of a portable settings snapshot. */
+    public function legacyHandoffGeneration(): ?string
+    {
+        $value=$this->storedCredentials()['legacy_handoff_generation']??null;
+        if ($value!==null && (!is_string($value)||!preg_match('/^[a-f0-9]{32}$/D',$value))) {
+            throw new RuntimeException('Invalid connection generation');
+        }
+        return $value;
+    }
+
     public function saveCredentials(array $new): void
     {
         $approved=[
             'KIMAI_BASE_URL','KIMAI_API_TOKEN','NEXTCLOUD_URL',
             'NEXTCLOUD_USERNAME','NEXTCLOUD_LOGIN_NAME','NEXTCLOUD_APP_PASSWORD',
             'GITHUB_TOKEN','TELEGRAM_API_ID','TELEGRAM_API_HASH',
-            'TELEGRAM_SESSION','KIMAI_WRITE_ENABLED','KIMAI_AUTO_PREVIEW_OPT_IN',
+            'TELEGRAM_SESSION','KIMAI_AUTO_PREVIEW_OPT_IN',
             'KIMAI_MANUAL_PREVIEW_ENABLED',
         ];
         if (array_diff(array_keys($new),$approved)!==[]) {
             throw new RuntimeException('Unknown secret or setting');
         }
-        $merged=$this->credentials();
+        $this->withPublicationLock(fn()=>$this->mergeCredentials($new));
+    }
+
+    /** Check before saving the first explicit setup, under the same lock. */
+    public function isFreshInstallation(): bool
+    {
+        return $this->withPublicationLock(function () {
+            $creds=$this->credentials();
+            return $this->profile()===null && empty($creds['KIMAI_BASE_URL']) &&
+                empty($creds['KIMAI_API_TOKEN']) && !file_exists($this->ledgerFile()) &&
+                !file_exists($this->reviewQueueFile()) && !PublicationGate::requiresLegacyCutover($this);
+        });
+    }
+
+    /** Capture all inputs together; callers recheck them under the write lock. */
+    public function publicationSettings(): array
+    {
+        return $this->withPublicationLock(fn()=>[
+            'profile'=>$this->profile()?->toArray(),
+            'credentials'=>$this->credentials(),
+            'sources'=>$this->sources(),
+            'handoff_generation'=>$this->legacyHandoffGeneration(),
+            'legacy_publication_held'=>$this->legacyPublicationHeld(),
+        ]);
+    }
+
+    public function assertPublicationSettings(array $expected): void
+    {
+        if ($this->publicationSettings()!==$expected) {
+            throw new RuntimeException('As configurações mudaram durante a análise. Execute novamente.');
+        }
+    }
+
+    private function mergeCredentials(array $new): void
+    {
+        $old=$this->storedCredentials();
+        $merged=$this->retireWriterFlag($old);
+        $previousEndpoint=$merged['KIMAI_BASE_URL']??null;
+        $previousToken=$merged['KIMAI_API_TOKEN']??null;
         foreach ($new as $key=>$value) {
             if ($value===null || $value==='')continue;
             if (!is_scalar($value))throw new RuntimeException('Invalid credential');
             $merged[$key]=(string)$value;
         }
+        // Bind authorization to the connection, not just the device.
+        // Rotate the epoch atomically with changes to an existing endpoint
+        // or token. Failed saves retain the previous authorization.
+        $nextEndpoint=$merged['KIMAI_BASE_URL']??null;
+        $nextToken=$merged['KIMAI_API_TOKEN']??null;
+        if (($previousEndpoint!==null && $nextEndpoint!==null &&
+            rtrim(trim((string)$previousEndpoint),'/')!==rtrim(trim($nextEndpoint),'/')) ||
+            ($previousToken!==null && $previousToken!==$nextToken)) {
+            $merged['legacy_handoff_generation']=bin2hex(random_bytes(16));
+        }
+        $this->replaceCredentials($merged,array_key_exists('KIMAI_WRITE_ENABLED',$old));
+    }
+
+    private function replaceCredentials(array $credentials,bool $durable=false): void
+    {
         $path=$this->path('secrets.enc');
+        $encrypted=Crypt::encryptString(json_encode($credentials,JSON_THROW_ON_ERROR));
         $tmp=$path.'.'.bin2hex(random_bytes(6)).'.tmp';
-        $encrypted=Crypt::encryptString(json_encode($merged,JSON_THROW_ON_ERROR));
         $file=fopen($tmp,'x');
         if (!$file)throw new RuntimeException('Cannot create private credential file');
         chmod($tmp,0600);
         try {
-            fwrite($file,$encrypted);
-            fflush($file);
-        } finally {fclose($file);}
-        if (!rename($tmp,$path))throw new RuntimeException('Cannot update credentials');
-        chmod($path,0600);
+            try {
+                if (fwrite($file,$encrypted)!==strlen($encrypted)||!fflush($file)||!fsync($file)) {
+                    throw new RuntimeException('Cannot write complete credentials');
+                }
+            } finally {fclose($file);}
+            if (!rename($tmp,$path))throw new RuntimeException('Cannot update credentials');
+            if ($durable&&DIRECTORY_SEPARATOR==='/')$this->syncCredentialDirectory();
+        } finally {
+            if (is_file($tmp))@unlink($tmp);
+        }
+    }
+
+    private function syncCredentialDirectory(): void
+    {
+        $this->durability->directory($this->root);
     }
 
     /** Discard only the named secrets, using the same atomic encrypted store. */
     private function forgetCredentials(array $keys): void
     {
-        $credentials=$this->credentials();
+        $this->withPublicationLock(fn()=>$this->forgetStoredCredentials($keys));
+    }
+
+    private function forgetStoredCredentials(array $keys): void
+    {
+        $old=$this->storedCredentials();
+        $credentials=$this->retireWriterFlag($old);
         foreach ($keys as $key)unset($credentials[$key]);
-        $path=$this->path('secrets.enc');
-        $tmp=$path.'.'.bin2hex(random_bytes(6)).'.tmp';
-        $file=fopen($tmp,'x');
-        if (!$file)throw new RuntimeException('Cannot clear selected credentials');
-        chmod($tmp,0600);
-        try {
-            fwrite($file,Crypt::encryptString(json_encode($credentials,JSON_THROW_ON_ERROR)));
-            fflush($file);
-        } finally {fclose($file);}
-        if (!rename($tmp,$path))throw new RuntimeException('Cannot publish cleared credentials');
-        chmod($path,0600);
+        $this->replaceCredentials($credentials,array_key_exists('KIMAI_WRITE_ENABLED',$old));
     }
 
     /** Local disconnect; remote GitHub token revocation is managed on GitHub. */
@@ -217,6 +397,11 @@ final class LocalStore
         $this->write('settings-sync-key.json',[]);
     }
 
+    public function setSources(array $sources): void
+    {
+        $this->withPublicationLock(fn()=>$this->mergeSources($sources));
+    }
+
     public function sources(): array
     {
         $saved=$this->read('sources.json');
@@ -231,7 +416,7 @@ final class LocalStore
         ],$saved);
     }
 
-    public function setSources(array $sources): void
+    private function mergeSources(array $sources): void
     {
         $this->withTelegramStateLock(function () use ($sources) {
             $initial=$this->sources();

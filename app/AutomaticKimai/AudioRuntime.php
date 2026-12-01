@@ -56,7 +56,8 @@ final class AudioRuntime
             $current=($now??new DateTimeImmutable())->getTimestamp();
             if ($first===false||$last===false||$last-$first<25||
                 $last>$current+10||$last<$current-75)return false;
-            $db=new PDO('sqlite:file:'.$dbFile.'?mode=ro',null,null,[
+            $db=new PDO('sqlite:'.$dbFile,null,null,[
+                \Pdo\Sqlite::ATTR_OPEN_FLAGS=>\Pdo\Sqlite::OPEN_READONLY,
                 PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
             ]);
             $db->exec('PRAGMA query_only=ON');

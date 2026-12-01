@@ -30,6 +30,7 @@ final class ApprovedSessionHttpWireTest extends TestCase
         parent::setUp();
         $this->dir=sys_get_temp_dir().'/kimai-http-wire-'.bin2hex(random_bytes(8));
         mkdir($this->dir,0700);
+        \App\AutomaticKimai\PublicationGate::confirmNativeOrigin(new \App\AutomaticKimai\LocalStore($this->dir),1,true);
         $this->stateFile=$this->dir.'/fake-remote.json';
         $this->token=bin2hex(random_bytes(20));
         $this->writeState([

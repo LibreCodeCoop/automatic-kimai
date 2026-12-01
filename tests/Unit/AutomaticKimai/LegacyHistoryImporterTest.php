@@ -9,6 +9,8 @@ use App\AutomaticKimai\Ledger;
 use App\AutomaticKimai\ReviewQueue;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use Illuminate\Encryption\Encrypter;
+use Illuminate\Support\Facades\Crypt;
 use RuntimeException;
 
 final class LegacyHistoryImporterTest extends TestCase
@@ -109,8 +111,24 @@ final class LegacyHistoryImporterTest extends TestCase
         self::assertSame($hashes,array_map('hash_file',
             array_fill(0,count($files),'sha256'),$files));
 
+        // A verified no-op import must preserve the entire handoff.
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $marker=[
+            'writer'=>'php','supervised_cutover_completed'=>true,
+            'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+            'verified_user_id'=>1,'profile_id'=>'worker',
+            'connection_generation'=>null,
+            'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+            'import_revisions'=>\App\AutomaticKimai\LegacyImportRevision::read($store),
+        ];
+        $store->write('cutover.json',$marker);
         $second=$importer->import($this->legacy,$this->target,1,'worker');
         self::assertSame(0,array_sum($second['newly_imported']));
+        self::assertSame($marker,$store->read('cutover.json'));
+        \App\AutomaticKimai\PublicationGate::assertLegacyCutoverReady($store,new \App\AutomaticKimai\Profile([
+            'profile_id'=>'worker','timezone'=>'America/Sao_Paulo',
+            'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
+        ]),1);
         $db=$this->open($this->target.'/ledger.sqlite3');
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM sessions')->fetchColumn());
         self::assertSame(1,(int)$db->query('SELECT count(*) FROM intents')->fetchColumn());
@@ -138,6 +156,9 @@ final class LegacyHistoryImporterTest extends TestCase
         $importer=new LegacyHistoryImporter();
         $importer->import($this->legacy,$this->target,1,'worker');
 
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $store->write('cutover.json',['writer'=>'php','supervised_cutover_completed'=>true]);
+
         $next=$old;
         $next['end']='2026-11-10T10:05:00-03:00';
         $next['duration']=3900;
@@ -158,6 +179,7 @@ final class LegacyHistoryImporterTest extends TestCase
         };
         $out=$importer->import($this->legacy,$this->target,1,'worker',$verify);
         self::assertSame(1,$validated);
+        self::assertFalse($store->read('cutover.json')['supervised_cutover_completed']);
         self::assertSame(['sessions'=>1,'legacy_review_sessions'=>1],$out['updated_history']);
         self::assertSame(0,array_sum($out['newly_imported']));
         $newLedger=$this->open($this->target.'/ledger.sqlite3');
@@ -188,6 +210,9 @@ final class LegacyHistoryImporterTest extends TestCase
             ->execute([json_encode($base,JSON_THROW_ON_ERROR)]);
         $importer=new LegacyHistoryImporter();
         $importer->import($this->legacy,$this->target,1,'worker');
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $marker=['writer'=>'php','supervised_cutover_completed'=>true];
+        $store->write('cutover.json',$marker);
         $base['end']='2026-11-10T10:05:00-03:00';
         $base['duration']=3900;
         $ledger->prepare("UPDATE sessions SET remote_snapshot_json=?,evidence_digest=?,updated_at=?
@@ -199,6 +224,7 @@ final class LegacyHistoryImporterTest extends TestCase
                 static fn(int $id,array $snap):bool=>false);
             self::fail('Unverified changes must not migrate');
         } catch (RuntimeException) {
+            self::assertSame($marker,$store->read('cutover.json'));
             $target=$this->open($this->target.'/ledger.sqlite3');
             self::assertSame('evidence',$target->query(
                 "SELECT evidence_digest FROM sessions WHERE session_id='work-1'")->fetchColumn());
@@ -217,8 +243,163 @@ final class LegacyHistoryImporterTest extends TestCase
         $db=$this->open($this->target.'/ledger.sqlite3');
         $db->exec("INSERT INTO sessions VALUES (
             'another-session',777,'{\"id\":777}','different','2026-11-10T11:00:00Z')");
-        $this->expectException(\PDOException::class);
-        (new LegacyHistoryImporter())->import($this->legacy,$this->target,1,'worker');
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $marker=['writer'=>'php','supervised_cutover_completed'=>true];
+        $store->write('cutover.json',$marker);
+        try {
+            (new LegacyHistoryImporter())->import($this->legacy,$this->target,1,'worker');
+            self::fail('Remote ID collision accepted');
+        } catch (\PDOException) {
+            self::assertSame($marker,$store->read('cutover.json'));
+            self::assertSame(0,(int)$db->query('SELECT COUNT(*) FROM intents')->fetchColumn());
+        }
+    }
+
+    public function test_rejected_first_import_does_not_leave_legacy_publication_veto(): void
+    {
+        $this->fixture();
+        $store=new \App\AutomaticKimai\LocalStore($this->target);
+        $profile=new \App\AutomaticKimai\Profile([
+            'profile_id'=>'worker','timezone'=>'America/Sao_Paulo',
+            'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
+        ]);
+        \App\AutomaticKimai\PublicationGate::confirmNativeOrigin($store,1,true);
+        // Conflict on the primary key during validation, after archive DDL
+        // has been staged but before destination rows have been copied.
+        $db=$this->open($this->target.'/ledger.sqlite3');
+        $db->exec("INSERT INTO sessions VALUES (
+            'work-1',778,'{\"id\":778}','different','2026-11-10T11:00:00Z')");
+        try {
+            (new LegacyHistoryImporter())->import($this->legacy,$this->target,1,'worker');
+            self::fail('Conflicting history must not be imported');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('conflicts',$e->getMessage());
+        }
+        self::assertFalse($db->query("SELECT 1 FROM sqlite_master WHERE name='legacy_publications'")->fetchColumn());
+        $queue=$this->open($this->target.'/review_queue.sqlite3');
+        self::assertFalse($queue->query("SELECT 1 FROM sqlite_master WHERE name='legacy_review_sessions'")->fetchColumn());
+        self::assertFalse(\App\AutomaticKimai\PublicationGate::requiresLegacyCutover($store));
+        self::assertNull(\App\AutomaticKimai\LegacyImportRevision::read($store));
+        \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+        self::assertFileDoesNotExist($store->root().'/cutover.json');
+    }
+
+    public function test_first_commit_failure_preserves_handoff_but_partial_commit_invalidates_it(): void
+    {
+        // Use a fixture-only cipher without bootstrapping Laravel or
+        // loading an APP_KEY into the build-guard tests' process.
+        $previous=Crypt::getFacadeRoot();
+        Crypt::swap(new Encrypter(random_bytes(32),'AES-256-CBC'));
+        try {
+            $this->fixture();
+            $importer=new LegacyHistoryImporter(1);
+            $importer->import($this->legacy,$this->target,1,'worker');
+            $store=new \App\AutomaticKimai\LocalStore($this->target);
+            $revision=\App\AutomaticKimai\LegacyImportRevision::read($store);
+            $marker=[
+                'writer'=>'php','supervised_cutover_completed'=>true,
+                'legacy_publisher_stopped'=>true,'history_caught_up'=>true,
+                'verified_user_id'=>1,'profile_id'=>'worker',
+                'history_snapshot_sha256'=>str_repeat('a',64),'verified_at_utc'=>gmdate('c'),
+                'import_revisions'=>$revision,
+            ];
+            $store->write('cutover.json',$marker);
+            $path=$store->root().'/secrets.enc';
+            $oldCredentials=['KIMAI_WRITE_ENABLED'=>'true','KIMAI_BASE_URL'=>'https://fixture.example.org',
+                'KIMAI_API_TOKEN'=>'fixture-token'];
+            file_put_contents($path,Crypt::encryptString(json_encode($oldCredentials,JSON_THROW_ON_ERROR)));
+
+            $profile=new \App\AutomaticKimai\Profile([
+                'profile_id'=>'worker','timezone'=>'America/Sao_Paulo','customer_id'=>2,
+                'project_id'=>41,'activity_id'=>25,
+            ]);
+            $source=$this->open($this->legacy.'/kimai_publish_outbox.sqlite3');
+            $source->exec("INSERT INTO publications VALUES ('second','second-approval','confirmed','{}',778,NULL,'2026-11-10T14:00:00Z','2026-11-10T14:00:00Z')");
+            $source=null;
+            $sourceQueue=$this->open($this->legacy.'/session_review_queue.sqlite3');
+            $sourceQueue->exec("INSERT INTO sessions VALUES (
+                'second-review','2026-11-10','2026-11-10T10:00:00-03:00',
+                '2026-11-10T11:00:00-03:00','covered','{}','second-evidence',
+                NULL,778,NULL,'2026-11-10T14:00:00Z','2026-11-10T14:00:00Z')");
+            $sourceQueue=null;
+            // A rollback-journal reader allows the writer to stage changes but
+            // prevents its COMMIT from obtaining an exclusive lock.
+            $reader=$this->open($this->target.'/ledger.sqlite3');
+            $reader->beginTransaction();
+            $reader->query('SELECT COUNT(*) FROM legacy_publications')->fetchColumn();
+            try {
+                $importer->import($this->legacy,$this->target,1,'worker');
+                self::fail('First commit should have failed');
+            } catch (\PDOException $e) {
+                self::assertStringContainsString('locked',$e->getMessage());
+            } finally {
+                $reader->rollBack();
+                $reader=null;
+            }
+            self::assertSame($marker,$store->read('cutover.json'));
+            self::assertSame($revision,\App\AutomaticKimai\LegacyImportRevision::read($store));
+            $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+            self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
+            self::assertFalse($store->legacyPublicationHeld());
+            // Independently of the new revision gate, the old version's first
+            // required condition is now false, even with the old marker intact.
+            self::assertNotSame('true',$stored['KIMAI_WRITE_ENABLED']??null);
+
+            \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+
+            // This time only the second database is blocked. The first commit
+            // is durable even if the old JSON marker was never overwritten.
+            // Repeat from the original credentials to exercise the second
+            // failure independently, not just the already-retired first run.
+            file_put_contents($path,Crypt::encryptString(json_encode($oldCredentials,JSON_THROW_ON_ERROR)));
+            $reader=$this->open($this->target.'/review_queue.sqlite3');
+            $reader->beginTransaction();
+            $reader->query('SELECT COUNT(*) FROM legacy_review_sessions')->fetchColumn();
+            try {
+                $importer->import($this->legacy,$this->target,1,'worker');
+                self::fail('Second commit should have failed');
+            } catch (\PDOException $e) {
+                self::assertStringContainsString('locked',$e->getMessage());
+            } finally {
+                $reader->rollBack();
+                $reader=null;
+            }
+            self::assertSame($marker,$store->read('cutover.json'));
+            $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+            self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
+            self::assertSame('php',$store->read('cutover.json')['writer']);
+            $after=\App\AutomaticKimai\LegacyImportRevision::read($store);
+            self::assertNotSame($revision['ledger.sqlite3'],$after['ledger.sqlite3']);
+            self::assertSame($revision['review_queue.sqlite3'],$after['review_queue.sqlite3']);
+            try {
+                \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+                self::fail('Partial import authorized a write');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('migração',$e->getMessage());
+            }
+            $queue=$this->open($this->target.'/review_queue.sqlite3');
+            $ledger=$this->open($this->target.'/ledger.sqlite3');
+            self::assertSame(0,(int)$queue->query(
+                "SELECT COUNT(*) FROM legacy_review_sessions WHERE id='second-review'")->fetchColumn());
+            self::assertSame(1,(int)$ledger->query(
+                "SELECT COUNT(*) FROM legacy_publications WHERE idempotency_key='second'")->fetchColumn());
+            $queue=$ledger=null;
+            $retry=$importer->import($this->legacy,$this->target,1,'worker');
+            self::assertSame(0,$retry['newly_imported']['legacy_publications']);
+            self::assertSame(1,$retry['newly_imported']['legacy_review_sessions']);
+            $queue=$this->open($this->target.'/review_queue.sqlite3');
+            $ledger=$this->open($this->target.'/ledger.sqlite3');
+            self::assertSame(1,(int)$queue->query(
+                "SELECT COUNT(*) FROM legacy_review_sessions WHERE id='second-review'")->fetchColumn());
+            self::assertSame(1,(int)$ledger->query(
+                "SELECT COUNT(*) FROM legacy_publications WHERE idempotency_key='second'")->fetchColumn());
+            $queue=$ledger=null;
+            $repeat=$importer->import($this->legacy,$this->target,1,'worker');
+            self::assertSame(0,array_sum($repeat['newly_imported']));
+        } finally {
+            if ($previous!==null)Crypt::swap($previous);
+            else Crypt::clearResolvedInstance('encrypter');
+        }
     }
 
     public function test_wrong_worker_identity_is_rejected_before_import(): void

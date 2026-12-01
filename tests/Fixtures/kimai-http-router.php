@@ -68,7 +68,20 @@ switch ($method.' '.$path) {
         }
         break;
     default:
-        if ($method==='DELETE' && preg_match('~^/api/timesheets/([1-9][0-9]*)$~D',$path,$match)) {
+        if ($method==='GET' && preg_match('~^/api/timesheets/([1-9][0-9]*)$~D',$path,$match)) {
+            if (($state['expire_audio_runtime_on_get']??false)===true) {
+                // Simulate a sampler becoming stale during remote audit.
+                // This path is always inside the disposable fixture root.
+                $runtime=dirname($stateFile).'/telegram_audio_php_runtime.json';
+                $metadata=json_decode((string)file_get_contents($runtime),true,512,JSON_THROW_ON_ERROR);
+                $metadata['last_at_utc']=gmdate('c',time()-120);
+                file_put_contents($runtime,json_encode($metadata,JSON_THROW_ON_ERROR));
+            }
+            foreach ($state['timesheets']??[] as $row) {
+                if ($row['id']===(int)$match[1]){$body=$row;break;}
+            }
+            if ($body===null){$status=404;$body=['error'=>'not found'];}
+        } elseif ($method==='DELETE' && preg_match('~^/api/timesheets/([1-9][0-9]*)$~D',$path,$match)) {
             $state['timesheets']=array_values(array_filter(
                 $state['timesheets']??[],
                 static fn($row)=>$row['id']!==(int)$match[1]

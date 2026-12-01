@@ -140,6 +140,15 @@ final class SettingsSnapshot
 
     public static function restore(LocalStore $store,array $snapshot): void
     {
+        $store->withPublicationLock(function () use ($store,$snapshot) {
+            // Portable settings can belong to an account still served by
+            // the legacy writer. A restore does not establish local origin.
+            self::restoreLocked($store,$snapshot);
+        });
+    }
+
+    private static function restoreLocked(LocalStore $store,array $snapshot): void
+    {
         $profile=$snapshot['profile'];
         $credentials=$snapshot['credentials'];
         $sources=$snapshot['sources'];
@@ -161,7 +170,7 @@ final class SettingsSnapshot
         }
         $updates=$sources;
         if ($credentials!==[])$store->saveCredentials(array_replace($credentials,[
-            'KIMAI_WRITE_ENABLED'=>'false','KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
+            'KIMAI_AUTO_PREVIEW_OPT_IN'=>'false',
             'KIMAI_MANUAL_PREVIEW_ENABLED'=>'false',
         ]));
         if ($profile!==null)$store->saveProfile($profile);

@@ -16,7 +16,7 @@ use RuntimeException;
 final class LegacyCutoverAudit
 {
     /** @return array<string,mixed> */
-    public function inspect(string $legacyCache,string $phpState): array
+    public function inspect(string $legacyCache,string $phpState,?int $userId=null,?string $profileId=null): array
     {
         $legacy=rtrim($legacyCache,'/');
         $target=rtrim($phpState,'/');
@@ -36,15 +36,34 @@ final class LegacyCutoverAudit
         foreach ($sources as $key=>$filename) {
             $db[$key]=$this->openPrivate($filename);
         }
+        if ($userId!==null || $profileId!==null) {
+            if ($userId===null||$userId<1||$profileId===null||$profileId==='') {
+                throw new RuntimeException('Missing migration identity');
+            }
+            $expected=CanonicalJson::digest(['user'=>$userId,'profile'=>$profileId],false);
+            foreach (['python_ledger','php_ledger'] as $ledger) {
+                $identity=$db[$ledger]->query("SELECT value FROM context WHERE key='identity'")->fetchColumn();
+                if (!is_string($identity)||!hash_equals($expected,$identity)) {
+                    throw new RuntimeException('Migration ledger identity mismatch');
+                }
+            }
+        }
         // The legacy audio observer writes timestamps/stream metadata, not
         // recordings. An audio history is a parity requirement if present.
         $audioFile=$legacy.'/telegram_audio_metadata.sqlite3';
-        $audioSampleCount=0;
+        $audioSampleCount=0;$audioDifferences=0;
         if (is_file($audioFile)||is_link($audioFile)) {
             $audio=$this->openPrivate($audioFile);
             $columns=array_column($audio->query('PRAGMA table_info("samples")')->fetchAll(),'name');
             if ($columns===[])throw new RuntimeException('Legacy audio metadata schema unavailable');
             $audioSampleCount=(int)$audio->query('SELECT COUNT(*) FROM samples')->fetchColumn();
+            if ($audioSampleCount>0) {
+                $targetAudio=$target.'/telegram_audio_metadata.sqlite3';
+                $audioDifferences=is_file($targetAudio)?
+                    $this->differentRows($audio,'samples',$this->openPrivate($targetAudio),'samples',
+                        ['timestamp_utc','telegram_capture','telegram_playback','telegram_communication','probe_ok']):
+                    $audioSampleCount;
+            }
             unset($audio);
         }
         $pQueue=$this->rows($db['python_queue'],'sessions',
@@ -117,10 +136,27 @@ final class LegacyCutoverAudit
             'legacy_unknown_outbox'=>count($unresolvedOutbox),
             'outbox_not_yet_mapped'=>(int)$missingProvenance,
             'legacy_audio_metadata_needs_php_runtime'=>(int)!$audioRuntimeReady,
+            'legacy_audio_metadata_differences'=>$audioDifferences,
+            'legacy_publications_extra'=>count($this->missing($archiveOutbox,$pOutbox,'idempotency_key')),
+            'legacy_review_archive_extra'=>count($this->missing($archiveQueue,$pQueue,'id')),
         ];
         // Active review differences do not block cutover when original
         // approvals and evidence are preserved in the immutable archive.
         $informational=['queue_missing'=>true,'queue_evidence_changed'=>true];
+        if ($userId!==null) {
+            // Completion requires exact source rows, not merely matching
+            // IDs/counts. PHP may contain additional newer native records.
+            $differences=0;
+            foreach (LegacyHistoryImporter::LEDGER_TABLES as $table=>$columns) {
+                $differences+=$this->differentRows($db['python_ledger'],$table,
+                    $db['php_ledger'],$table,$columns);
+            }
+            $differences+=$this->differentRows($db['python_outbox'],'publications',
+                $db['php_ledger'],'legacy_publications',LegacyHistoryImporter::PUBLICATION_COLUMNS);
+            $differences+=$this->differentRows($db['python_queue'],'sessions',
+                $db['php_queue'],'legacy_review_sessions',LegacyHistoryImporter::REVIEW_COLUMNS);
+            $checks['legacy_history_row_differences']=$differences;
+        }
         $blockers=array_keys(array_filter($checks,
             static fn($value,$name)=>$value>0&&!isset($informational[$name]),
             ARRAY_FILTER_USE_BOTH));
@@ -151,6 +187,127 @@ final class LegacyCutoverAudit
         ];
     }
 
+    /** Fingerprint a frozen, owner-private snapshot, not a live SQLite WAL. */
+    public static function snapshotDigest(string $legacyCache): string
+    {
+        $root=rtrim($legacyCache,'/');
+        if ($root===''||!str_starts_with($root,'/')||!is_dir($root)||is_link($root)) {
+            throw new RuntimeException('Frozen private snapshot required');
+        }
+        $names=['cooperator_agent_state/ledger.sqlite3','session_review_queue.sqlite3',
+            'kimai_publish_outbox.sqlite3'];
+        if (file_exists($root.'/telegram_audio_metadata.sqlite3')||is_link($root.'/telegram_audio_metadata.sqlite3')) {
+            $names[]='telegram_audio_metadata.sqlite3';
+        }
+        $hashes=[];
+        foreach ($names as $name) {
+            $path=$root.'/'.$name;
+            if (!is_file($path)||is_link($path)||is_link(dirname($path))||
+                (DIRECTORY_SEPARATOR==='/'&&(fileperms($path)&0077)!==0)) {
+                throw new RuntimeException('Invalid frozen snapshot file');
+            }
+            foreach (['-wal','-journal','-shm'] as $suffix) {
+                if (file_exists($path.$suffix)||is_link($path.$suffix)) {
+                    throw new RuntimeException('Snapshot must be checkpointed and offline');
+                }
+            }
+            $hash=hash_file('sha256',$path);
+            if ($hash===false)throw new RuntimeException('Unable to fingerprint snapshot');
+            $hashes[$name]=$hash;
+        }
+        return CanonicalJson::digest($hashes,false);
+    }
+
+    /** Confirm published IDs belong to the configured account and match
+     * the available historic record, not just the local archive.
+     * Never issue mutations or expose payloads in audit output. */
+    public function verifyPublishedRecords(string $source,KimaiClient $api,int $userId,\DateTimeZone $zone): void
+    {
+        $ledger=$this->openPrivate($source.'/cooperator_agent_state/ledger.sqlite3');
+        $outbox=$this->openPrivate($source.'/kimai_publish_outbox.sqlite3');
+        $queue=$this->openPrivate($source.'/session_review_queue.sqlite3');
+        $remote=[];
+        $fetch=static function (int $id) use ($api,$userId,&$remote): array {
+            if (!isset($remote[$id])) {
+                $row=Reconciler::snapshot($api->request('GET','/timesheets/'.$id)['data']);
+                if ($row['id']!==$id||$row['user']!==$userId) {
+                    throw new RuntimeException('Published remote record does not belong to this account');
+                }
+                $remote[$id]=$row;
+            }
+            return $remote[$id];
+        };
+        $verified=[];
+        foreach ($this->rows($ledger,'sessions',['remote_id','remote_snapshot_json']) as $row) {
+            $id=(int)$row['remote_id'];
+            if ($id<1)throw new RuntimeException('Invalid historic publication ID');
+            $expected=Reconciler::snapshot(json_decode($row['remote_snapshot_json'],true,512,JSON_THROW_ON_ERROR));
+            if ($expected!==$fetch($id))throw new RuntimeException('Published remote snapshot differs');
+            $verified[$id]=true;
+        }
+        foreach ([
+            [$outbox,'publications',['remote_id','state','payload_json']],
+            [$ledger,'intents',['remote_id','state','payload_json']],
+            [$queue,'sessions',['remote_id','status','approval_json']],
+        ] as [$db,$table,$columns]) {
+            foreach ($this->rows($db,$table,$columns) as $row) {
+                $state=$row[$columns[1]];
+                $id=(int)($row['remote_id']??0);
+                if (!in_array($state,['confirmed','confirmed_amendment','confirmed_preview','confirmed_rounded','reconciled'],true))continue;
+                if ($id<1) {
+                    if (str_starts_with($state,'confirmed')||$state==='reconciled')throw new RuntimeException('Missing published remote ID');
+                    continue;
+                }
+                $actual=$fetch($id);
+                if (isset($verified[$id]))continue;
+                $payload=json_decode((string)($row[$columns[2]]??'null'),true,512,JSON_THROW_ON_ERROR);
+                if (!is_array($payload))throw new RuntimeException('Remote publication provenance missing');
+                $expected=$payload['kimai']??$payload['payload']??$payload;
+                if (!is_array($expected))throw new RuntimeException('Invalid historic publication payload');
+                // A numeric ID and owner alone can collide on another server.
+                // Require a concrete historic interval, catalog and description.
+                foreach (['begin','end','project','activity','description'] as $field) {
+                    if (!array_key_exists($field,$expected))throw new RuntimeException('Incomplete historic remote provenance');
+                    $value=$expected[$field];
+                    if (in_array($field,['begin','end'],true)) {
+                        if (!is_string($value)||$value==='')throw new RuntimeException('Invalid historic interval');
+                        $value=(new \DateTimeImmutable($value,$zone))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:sP');
+                    }
+                    if ($value!==$actual[$field])throw new RuntimeException('Historic remote publication differs');
+                }
+                if (array_key_exists('billable',$expected)&&$expected['billable']!==$actual['billable']) {
+                    throw new RuntimeException('Historic remote billing state differs');
+                }
+                $verified[$id]=true;
+            }
+        }
+    }
+
+    private function differentRows(PDO $source,string $sourceTable,PDO $target,string $targetTable,
+                                   array $columns): int
+    {
+        $before=$this->rows($source,$sourceTable,$columns);
+        $after=$this->optionalRows($target,$targetTable,$columns);
+        $key=$columns[0];
+        $indexed=[];
+        foreach ($after as $row)$indexed[$row[$key]]=$row;
+        $differences=0;
+        foreach ($before as $row) {
+            $candidate=$indexed[$row[$key]]??null;
+            if ($candidate===null) {
+                $differences++;
+                continue;
+            }
+            foreach ($columns as $column) {
+                if ($row[$column]!==$candidate[$column]) {
+                    $differences++;
+                    break;
+                }
+            }
+        }
+        return $differences;
+    }
+
     private function openPrivate(string $filename): PDO
     {
         if (!is_file($filename)||is_link($filename)||is_link(dirname($filename))) {
@@ -159,7 +316,8 @@ final class LegacyCutoverAudit
         if ((fileperms($filename)&0077)!==0) {
             throw new RuntimeException('Migration database must be owner-only');
         }
-        $db=new PDO('sqlite:file:'.$filename.'?mode=ro',null,null,[
+        $db=new PDO('sqlite:'.$filename,null,null,[
+            \Pdo\Sqlite::ATTR_OPEN_FLAGS=>\Pdo\Sqlite::OPEN_READONLY,
             PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
             PDO::ATTR_TIMEOUT=>10,

@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 
 use App\AutomaticKimai\LocalStore;
 use App\AutomaticKimai\Profile;
+use App\AutomaticKimai\PublicationGate;
 use Illuminate\Console\Command;
 use RuntimeException;
 use Throwable;
@@ -70,7 +71,12 @@ final class AutomaticKimaiInheritLegacyPolicy extends Command
                 'auto_preview_opt_in_preserved'=>$optIn,
                 'remote_write_enabled_by_command'=>false,
             ];
-            if ($this->option('apply-policy'))$store->saveProfile($next);
+            if ($this->option('apply-policy')) {
+                $store->withPublicationLock(function () use ($store,$next) {
+                    PublicationGate::beginLegacyMigration($store);
+                    $store->saveProfile($next);
+                });
+            }
             $this->line(json_encode($result,JSON_THROW_ON_ERROR));
             return self::SUCCESS;
         } catch (Throwable $e) {

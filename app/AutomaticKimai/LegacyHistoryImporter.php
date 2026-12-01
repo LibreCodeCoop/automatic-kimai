@@ -16,19 +16,21 @@ use Throwable;
  */
 final class LegacyHistoryImporter
 {
-    private const LEDGER_TABLES=[
+    public const LEDGER_TABLES=[
         'sessions'=>['session_id','remote_id','remote_snapshot_json','evidence_digest','updated_at'],
         'intents'=>['intent_id','session_id','action','state','remote_id','payload_json','updated_at'],
         'human_declarations'=>['session_id','declared_utc','local_start','local_end','category','user_id','basis','payroll_approved'],
     ];
-    private const REVIEW_COLUMNS=[
+    public const REVIEW_COLUMNS=[
         'id','day','start','end','status','proposed_json','source_digest',
         'approval_json','remote_id','reason','updated_utc','created_utc',
     ];
-    private const PUBLICATION_COLUMNS=[
+    public const PUBLICATION_COLUMNS=[
         'idempotency_key','approval_id','state','payload_json','remote_id',
         'reason_code','created_utc','updated_utc',
     ];
+
+    public function __construct(private readonly int $commitTimeout=20) {}
 
     public function import(string $legacyCache,string $target,int $userId,string $profileId,
                            ?callable $verifyRemoteExtension=null): array
@@ -39,29 +41,16 @@ final class LegacyHistoryImporter
             throw new RuntimeException('Import requires private absolute directories and identity');
         }
 
-        // Same lock as SyncEngine and manual submit. Do not import while a
-        // shadow cycle is running or another importer is changing local state.
-        $lockFile=rtrim($target,'/').'/daily.lock';
-        if (is_link($lockFile))throw new RuntimeException('Linked import lock forbidden');
-        $lock=fopen($lockFile,'c');
-        if (!$lock)throw new RuntimeException('Cannot open migration lock');
-        chmod($lockFile,0600);
-        if (!flock($lock,LOCK_EX|LOCK_NB)) {
-            fclose($lock);
-            throw new RuntimeException('Another PHP cycle is active');
-        }
-        try {
-            return $this->lockedImport(rtrim($legacyCache,'/'),rtrim($target,'/'),
-                $userId,$profileId,$verifyRemoteExtension);
-        } finally {
-            flock($lock,LOCK_UN);
-            fclose($lock);
-        }
+        // Same lock as SyncEngine, manual submit and credential retirement.
+        $store=new LocalStore(rtrim($target,'/'));
+        return $store->withPublicationLock(fn()=>$this->lockedImport(
+            rtrim($legacyCache,'/'),$store,$userId,$profileId,$verifyRemoteExtension));
     }
 
-    private function lockedImport(string $source,string $target,int $userId,string $profileId,
+    private function lockedImport(string $source,LocalStore $store,int $userId,string $profileId,
                                   ?callable $verifyRemoteExtension): array
     {
+        $target=$store->root();
         $oldLedger=$this->openSource($source.'/cooperator_agent_state/ledger.sqlite3');
         $oldQueue=$this->openSource($source.'/session_review_queue.sqlite3');
         $oldOutbox=$this->openSource($source.'/kimai_publish_outbox.sqlite3');
@@ -103,36 +92,39 @@ final class LegacyHistoryImporter
         $queue->close();
         $newLedger=$this->openTarget($target.'/ledger.sqlite3');
         $newQueue=$this->openTarget($target.'/review_queue.sqlite3');
-        $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_publications(
-            idempotency_key TEXT PRIMARY KEY,approval_id TEXT NOT NULL UNIQUE,
-            state TEXT NOT NULL,payload_json TEXT NOT NULL,remote_id INTEGER,
-            reason_code TEXT,created_utc TEXT NOT NULL,updated_utc TEXT NOT NULL)');
-        $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_sessions(
-            id TEXT PRIMARY KEY,day TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,
-            status TEXT NOT NULL,proposed_json TEXT NOT NULL,source_digest TEXT NOT NULL,
-            approval_json TEXT,remote_id INTEGER,reason TEXT,
-            updated_utc TEXT NOT NULL,created_utc TEXT NOT NULL)');
-        // Preserve previous snapshots before refreshing an already-imported
-        // mutable legacy row. These tables are private, append-only evidence.
-        $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_session_versions(
-            id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
-            archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
-        $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_versions(
-            id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
-            archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
-
-        // All source/target conflicts are rejected rather than silently
-        // replacing a newer PHP record or inventing a merged approval.
-        $this->validateImport($newLedger,'sessions',self::LEDGER_TABLES['sessions'],
-            $sourceRows['sessions'],$verifyRemoteExtension);
-        $this->validateImport($newLedger,'intents',self::LEDGER_TABLES['intents'],$sourceRows['intents']);
-        $this->validateImport($newLedger,'human_declarations',self::LEDGER_TABLES['human_declarations'],$sourceRows['human_declarations']);
-        $this->validateImport($newLedger,'legacy_publications',self::PUBLICATION_COLUMNS,$publications);
-        $this->validateImport($newQueue,'legacy_review_sessions',self::REVIEW_COLUMNS,$reviewRows);
-
+        // Stage schema and rows together: a rejected first import must
+        // not leave an empty legacy table that permanently blocks writing.
         $imported=[];
         $newLedger->exec('BEGIN IMMEDIATE');
         try {
+            $newQueue->exec('BEGIN IMMEDIATE');
+            $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_publications(
+                idempotency_key TEXT PRIMARY KEY,approval_id TEXT NOT NULL UNIQUE,
+                state TEXT NOT NULL,payload_json TEXT NOT NULL,remote_id INTEGER,
+                reason_code TEXT,created_utc TEXT NOT NULL,updated_utc TEXT NOT NULL)');
+            $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_sessions(
+                id TEXT PRIMARY KEY,day TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,
+                status TEXT NOT NULL,proposed_json TEXT NOT NULL,source_digest TEXT NOT NULL,
+                approval_json TEXT,remote_id INTEGER,reason TEXT,
+                updated_utc TEXT NOT NULL,created_utc TEXT NOT NULL)');
+            // Preserve previous snapshots before refreshing an already-imported
+            // mutable legacy row. These tables are private, append-only evidence.
+            $newLedger->exec('CREATE TABLE IF NOT EXISTS legacy_session_versions(
+                id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
+                archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
+            $newQueue->exec('CREATE TABLE IF NOT EXISTS legacy_review_versions(
+                id TEXT NOT NULL,digest TEXT NOT NULL,row_json TEXT NOT NULL,
+                archived_utc TEXT NOT NULL,PRIMARY KEY(id,digest))');
+
+            // All source/target conflicts are rejected rather than silently
+            // replacing a newer PHP record or inventing a merged approval.
+            $this->validateImport($newLedger,'sessions',self::LEDGER_TABLES['sessions'],
+                $sourceRows['sessions'],$verifyRemoteExtension);
+            $this->validateImport($newLedger,'intents',self::LEDGER_TABLES['intents'],$sourceRows['intents']);
+            $this->validateImport($newLedger,'human_declarations',self::LEDGER_TABLES['human_declarations'],$sourceRows['human_declarations']);
+            $this->validateImport($newLedger,'legacy_publications',self::PUBLICATION_COLUMNS,$publications);
+            $this->validateImport($newQueue,'legacy_review_sessions',self::REVIEW_COLUMNS,$reviewRows);
+
             foreach (self::LEDGER_TABLES as $table=>$columns) {
                 $imported[$table]=$this->insertMissing($newLedger,$table,$columns,$sourceRows[$table]);
             }
@@ -140,21 +132,30 @@ final class LegacyHistoryImporter
                 'legacy_publications',self::PUBLICATION_COLUMNS,$publications);
             $updatedLedger=$this->advanceVerifiedRows($newLedger,'sessions',
                 self::LEDGER_TABLES['sessions'],$sourceRows['sessions']);
-            $newLedger->commit();
-        } catch (Throwable $e) {
-            if ($newLedger->inTransaction())$newLedger->rollBack();
-            throw $e;
-        }
-        // Independent SQLite files: if a crash occurs between commits the
-        // next invocation finishes remaining rows without duplicating them.
-        $newQueue->exec('BEGIN IMMEDIATE');
-        try {
             $imported['legacy_review_sessions']=$this->insertMissing($newQueue,
                 'legacy_review_sessions',self::REVIEW_COLUMNS,$reviewRows);
             $updatedReview=$this->advanceVerifiedRows($newQueue,'legacy_review_sessions',
                 self::REVIEW_COLUMNS,$reviewRows);
+
+            // SQLite's durable commit binds the revision to history itself.
+            // A restored old JSON marker cannot authorize a newer revision.
+            // If the first commit fails, rollback leaves both revisions intact.
+            $changed=array_sum($imported)+$updatedLedger+$updatedReview>0;
+            if ($changed) {
+                $revision=bin2hex(random_bytes(16));
+                LegacyImportRevision::advance($newLedger,$revision);
+                LegacyImportRevision::advance($newQueue,$revision);
+            }
+            // Retire old-format write credentials before either durable
+            // commit (also before any separately imported audio). Older
+            // releases cannot read the new transactional revisions.
+            if ($changed||is_file($source.'/telegram_audio_metadata.sqlite3')) {
+                $store->retireLegacyWriterAuthorization();
+            }
+            $newLedger->commit();
             $newQueue->commit();
         } catch (Throwable $e) {
+            if ($newLedger->inTransaction())$newLedger->rollBack();
             if ($newQueue->inTransaction())$newQueue->rollBack();
             throw $e;
         }
@@ -166,6 +167,13 @@ final class LegacyHistoryImporter
             // rerunning imports only missing samples, never overwrite flags.
             $audioReport=(new LegacyAudioImporter())->import(
                 $oldAudio,$target.'/telegram_audio_metadata.sqlite3');
+        }
+        if ($changed||($audioReport['new_samples']??0)>0) {
+            // The marker is only for diagnostics and backward compatibility;
+            // the revision check is the authoritative crash-safe gate.
+            $store->write('cutover.json',['writer'=>'python','supervised_cutover_completed'=>false]);
+        } else {
+            PublicationGate::beginLegacyMigration($store);
         }
         return [
             'mode'=>'local_history_import',
@@ -197,7 +205,8 @@ final class LegacyHistoryImporter
             (DIRECTORY_SEPARATOR==='/'&&(fileperms($path)&0077)!==0)) {
             throw new RuntimeException('Legacy source must exist and be private');
         }
-        $pdo=new PDO('sqlite:file:'.$path.'?mode=ro',null,null,[
+        $pdo=new PDO('sqlite:'.$path,null,null,[
+            \Pdo\Sqlite::ATTR_OPEN_FLAGS=>\Pdo\Sqlite::OPEN_READONLY,
             PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
             PDO::ATTR_TIMEOUT=>20,
@@ -211,11 +220,13 @@ final class LegacyHistoryImporter
 
     private function openTarget(string $path): PDO
     {
-        return new PDO('sqlite:'.$path,null,null,[
+        $db=new PDO('sqlite:'.$path,null,null,[
             PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
-            PDO::ATTR_TIMEOUT=>20,
+            PDO::ATTR_TIMEOUT=>$this->commitTimeout,
         ]);
+        $db->exec('PRAGMA synchronous=FULL');
+        return $db;
     }
 
     private function rows(PDO $db,string $table,array $columns): array

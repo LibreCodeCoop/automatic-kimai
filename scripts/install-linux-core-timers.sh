@@ -16,7 +16,7 @@ for option in "$@"; do
   esac
 done
 if [[ "$enable_approved_publisher" == true && -z "$sync_apply" ]]; then
-  echo 'Approved publisher requires --apply and a verified supervised cutover.' >&2
+  echo 'Approved publisher requires --apply and explicit publication consent.' >&2
   exit 2
 fi
 runtime="${XDG_DATA_HOME:-$HOME/.local/share}/automatic-kimai-php-runtime/php"
@@ -57,17 +57,15 @@ if [[ -n "$sync_apply" ]]; then
       exit 2
     fi
   done
-  # Gate the timer installation against the authenticated PHP account,
-  # explicit opt-in, frozen Python outbox and the private cutover latch.
-  # Run this after legacy timers have been disabled and the last import
-  # has completed. Never fall back to an insecure time-based assumption.
+  # Fresh profiles need only identity and automatic consent. Actual legacy
+  # imports still require a frozen snapshot and verified writer handoff.
   legacy_cache="${AUTOMATIC_KIMAI_LEGACY_CACHE:-}"
-  if [[ ! "$legacy_cache" == /* ]]; then
-    echo 'Set AUTOMATIC_KIMAI_LEGACY_CACHE to the frozen legacy state before enabling the PHP writer.' >&2
-    exit 2
+  verify_args=()
+  if [[ -n "$legacy_cache" ]]; then
+    verify_args+=(--legacy-cache="$legacy_cache")
   fi
-  if ! (cd "$app" && "$php" artisan automatic-kimai:verify-writer --legacy-cache="$legacy_cache"); then
-    echo 'PHP writer cutover verification failed; existing timer untouched.' >&2
+  if ! (cd "$app" && "$php" artisan automatic-kimai:verify-writer "${verify_args[@]}"); then
+    echo 'PHP writer preflight failed; existing timer untouched.' >&2
     exit 2
   fi
 fi
