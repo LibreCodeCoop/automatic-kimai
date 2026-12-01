@@ -287,6 +287,12 @@ final class LegacyHistoryImporterTest extends TestCase
             $source=$this->open($this->legacy.'/kimai_publish_outbox.sqlite3');
             $source->exec("INSERT INTO publications VALUES ('second','second-approval','confirmed','{}',778,NULL,'2026-11-10T14:00:00Z','2026-11-10T14:00:00Z')");
             $source=null;
+            $sourceQueue=$this->open($this->legacy.'/session_review_queue.sqlite3');
+            $sourceQueue->exec("INSERT INTO sessions VALUES (
+                'second-review','2026-11-10','2026-11-10T10:00:00-03:00',
+                '2026-11-10T11:00:00-03:00','covered','{}','second-evidence',
+                NULL,778,NULL,'2026-11-10T14:00:00Z','2026-11-10T14:00:00Z')");
+            $sourceQueue=null;
             // A rollback-journal reader allows the writer to stage changes but
             // prevents its COMMIT from obtaining an exclusive lock.
             $reader=$this->open($this->target.'/ledger.sqlite3');
@@ -336,9 +342,31 @@ final class LegacyHistoryImporterTest extends TestCase
             $after=\App\AutomaticKimai\LegacyImportRevision::read($store);
             self::assertNotSame($revision['ledger.sqlite3'],$after['ledger.sqlite3']);
             self::assertSame($revision['review_queue.sqlite3'],$after['review_queue.sqlite3']);
-            $this->expectException(RuntimeException::class);
-            $this->expectExceptionMessage('migração');
-            \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+            try {
+                \App\AutomaticKimai\PublicationGate::assertManualReady($store,$profile,1);
+                self::fail('Partial import authorized a write');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('migração',$e->getMessage());
+            }
+            $queue=$this->open($this->target.'/review_queue.sqlite3');
+            $ledger=$this->open($this->target.'/ledger.sqlite3');
+            self::assertSame(0,(int)$queue->query(
+                "SELECT COUNT(*) FROM legacy_review_sessions WHERE id='second-review'")->fetchColumn());
+            self::assertSame(1,(int)$ledger->query(
+                "SELECT COUNT(*) FROM legacy_publications WHERE idempotency_key='second'")->fetchColumn());
+            $queue=$ledger=null;
+            $retry=$importer->import($this->legacy,$this->target,1,'worker');
+            self::assertSame(0,$retry['newly_imported']['legacy_publications']);
+            self::assertSame(1,$retry['newly_imported']['legacy_review_sessions']);
+            $queue=$this->open($this->target.'/review_queue.sqlite3');
+            $ledger=$this->open($this->target.'/ledger.sqlite3');
+            self::assertSame(1,(int)$queue->query(
+                "SELECT COUNT(*) FROM legacy_review_sessions WHERE id='second-review'")->fetchColumn());
+            self::assertSame(1,(int)$ledger->query(
+                "SELECT COUNT(*) FROM legacy_publications WHERE idempotency_key='second'")->fetchColumn());
+            $queue=$ledger=null;
+            $repeat=$importer->import($this->legacy,$this->target,1,'worker');
+            self::assertSame(0,array_sum($repeat['newly_imported']));
         } finally {
             if ($previous!==null)Crypt::swap($previous);
             else Crypt::clearResolvedInstance('encrypter');

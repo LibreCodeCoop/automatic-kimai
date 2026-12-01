@@ -493,6 +493,23 @@ final class ManualPublicationTest extends TestCase
             self::assertSame(0,Artisan::call('automatic-kimai:import-legacy',[
                 '--legacy-cache'=>$source,'--apply-import'=>true,
             ]));
+            // The initial inspection succeeds, then the remote read
+            // invalidates the heartbeat before the final authorization.
+            $runtime=$this->store->root().'/telegram_audio_php_runtime.json';
+            $healthyRuntime=file_get_contents($runtime);
+            $markerBefore=$this->store->read('cutover.json');
+            self::assertTrue(\App\AutomaticKimai\AudioRuntime::healthy($this->store->root()));
+            $state=$this->state();
+            $state['expire_audio_runtime_on_get']=true;
+            file_put_contents($this->stateFile,json_encode($state,JSON_THROW_ON_ERROR));
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            self::assertStringContainsString('CUTOVER_BLOCKED',Artisan::output());
+            self::assertFalse(\App\AutomaticKimai\AudioRuntime::healthy($this->store->root()));
+            self::assertSame($markerBefore,$this->store->read('cutover.json'));
+            self::assertSame(0,$this->state()['post_count']);
+            unset($state['expire_audio_runtime_on_get']);
+            file_put_contents($this->stateFile,json_encode($state,JSON_THROW_ON_ERROR));
+            file_put_contents($runtime,$healthyRuntime);
             // A suspended pre-upgrade handoff cannot be resumed just by
             // revalidating its history. The operator must explicitly resume.
             $this->store->write('cutover.json',$this->verifiedHandoff());
@@ -503,9 +520,69 @@ final class ManualPublicationTest extends TestCase
             self::assertTrue($this->store->legacyPublicationHeld());
             self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
             self::assertTrue($this->store->legacyPublicationHeld());
+            // Fail the directory sync AFTER the encrypted hold is removed
+            // but before the durable pending veto can be removed.
+            $durability=new class extends \App\AutomaticKimai\PrivateStorageDurability {
+                public bool $failed=false;
+                public function directory(string $path): void
+                {
+                    $creds=json_decode(Crypt::decryptString((string)file_get_contents($path.'/secrets.enc')),true,512,JSON_THROW_ON_ERROR);
+                    if (!$this->failed&&is_file($path.'/legacy-resume-pending.json')&&
+                        !isset($creds['legacy_publication_hold'])) {
+                        $this->failed=true;
+                        throw new RuntimeException('Injected post-rename directory sync failure');
+                    }
+                    parent::directory($path);
+                }
+            };
+            $this->app->instance(LocalStore::class,new LocalStore($this->store->root(),$durability));
+            try {
+                self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options+['--resume-publication'=>true]));
+                self::assertTrue($durability->failed);
+                self::assertStringContainsString('CUTOVER_BLOCKED',Artisan::output());
+            } finally {
+                $this->app->instance(LocalStore::class,$this->store);
+            }
+            $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
+            self::assertArrayNotHasKey('legacy_publication_hold',$stored);
+            self::assertFileExists($this->store->root().'/legacy-resume-pending.json');
+            self::assertTrue($this->store->legacyPublicationHeld());
+            $this->post('http://localhost/manual',$this->entry())->assertSessionHasErrors('manual');
+            self::assertSame(0,$this->state()['post_count']);
+            self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options));
+            // Retry must verify again even though the credential hold is gone.
             self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',$options+['--resume-publication'=>true]));
             self::assertFalse($this->store->legacyPublicationHeld());
             self::assertSame(PublicationGate::WRITER_FORMAT,$this->store->read('cutover.json')['writer']);
+            self::assertFileDoesNotExist($this->store->root().'/legacy-resume-pending.json');
+            self::assertNotNull($this->store->read('cutover.json')['audio_runtime_checked_at_utc']);
+            // If even the final unlink's directory sync fails, the durable
+            // credentials and marker are already valid. Do not say blocked.
+            $durability=new class extends \App\AutomaticKimai\PrivateStorageDurability {
+                public bool $seenPending=false;
+                public bool $failed=false;
+                public function directory(string $path): void
+                {
+                    if (is_file($path.'/legacy-resume-pending.json'))$this->seenPending=true;
+                    elseif ($this->seenPending&&!$this->failed) {
+                        $this->failed=true;
+                        throw new RuntimeException('Injected final unlink sync failure');
+                    }
+                    parent::directory($path);
+                }
+            };
+            $this->app->instance(LocalStore::class,new LocalStore($this->store->root(),$durability));
+            try {
+                self::assertSame(1,Artisan::call('automatic-kimai:complete-cutover',$options+['--resume-publication'=>true]));
+                self::assertTrue($durability->failed);
+                self::assertStringContainsString('CUTOVER_RESUME_INDETERMINATE',Artisan::output());
+                self::assertStringNotContainsString('CUTOVER_BLOCKED',Artisan::output());
+            } finally {
+                $this->app->instance(LocalStore::class,$this->store);
+            }
+            PublicationGate::assertLegacyCutoverReady($this->store,$this->store->profile(),1);
+            self::assertSame(0,Artisan::call('automatic-kimai:complete-cutover',$options+['--resume-publication'=>true]));
+
             $stored=json_decode(Crypt::decryptString((string)file_get_contents($path)),true,512,JSON_THROW_ON_ERROR);
             self::assertArrayNotHasKey('KIMAI_WRITE_ENABLED',$stored);
             self::assertArrayNotHasKey('legacy_publication_hold',$stored);

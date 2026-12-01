@@ -12,10 +12,13 @@ use RuntimeException;
  */
 final class LocalStore
 {
+    private const RESUME_PENDING='legacy-resume-pending.json';
     private string $root;
+    private readonly PrivateStorageDurability $durability;
 
-    public function __construct(?string $root=null)
+    public function __construct(?string $root=null,?PrivateStorageDurability $durability=null)
     {
+        $this->durability=$durability??new PrivateStorageDurability();
         $this->root=rtrim($root??storage_path('app/private/automatic-kimai'),'/');
         $this->ensure($this->root);
     }
@@ -136,7 +139,11 @@ final class LocalStore
      * Fresh setup defaults must not create a new publication requirement. */
     public function legacyPublicationHeld(): bool
     {
-        return $this->hasLegacyHold($this->storedCredentials());
+        // A pending resume survives interruption between replacing the
+        // credentials and durably completing the verified handoff.
+        $pending=$this->root.'/'.self::RESUME_PENDING;
+        return file_exists($pending)||is_link($pending)||
+            $this->hasLegacyHold($this->storedCredentials());
     }
 
     private function hasLegacyHold(array $credentials): bool
@@ -175,10 +182,31 @@ final class LocalStore
     public function releaseLegacyPublicationHold(): void
     {
         $this->withPublicationLock(function () {
+            $pending=$this->path(self::RESUME_PENDING);
+            // Establish a durable veto before removing the credential hold.
+            // A retry is safe even when the credentials were already replaced.
+            $this->write(self::RESUME_PENDING,['pending'=>true]);
+            $this->durability->file($pending);
+            $this->durability->file($this->path('cutover.json'));
+            $this->syncCredentialDirectory();
             $old=$this->storedCredentials();
             $next=$this->retireWriterFlag($old);
             unset($next['legacy_publication_hold']);
             if ($next!==$old)$this->replaceCredentials($next,true);
+            else {
+                $this->durability->file($this->path('secrets.enc'));
+                $this->syncCredentialDirectory();
+            }
+            // Both authorization and credentials are durable now. All failures
+            // before this unlink leave the pending veto active.
+            if (!unlink($pending))throw new RuntimeException('Cannot finish legacy publication resume');
+            try {
+                $this->syncCredentialDirectory();
+            } catch (\Throwable $e) {
+                // The unlink is visible but might not survive power loss.
+                // It is safe to retry; do not claim that publication is blocked.
+                throw new LegacyResumeIndeterminate('Verified resume persisted; final unblock durability uncertain',0,$e);
+            }
         });
     }
 
@@ -283,11 +311,7 @@ final class LocalStore
 
     private function syncCredentialDirectory(): void
     {
-        $dir=fopen($this->root,'r');
-        if (!$dir)throw new RuntimeException('Cannot open private credential directory');
-        try {
-            if (!fsync($dir))throw new RuntimeException('Cannot persist credential directory');
-        } finally {fclose($dir);}
+        $this->durability->directory($this->root);
     }
 
     /** Discard only the named secrets, using the same atomic encrypted store. */

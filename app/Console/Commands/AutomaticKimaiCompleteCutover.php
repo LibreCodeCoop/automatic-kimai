@@ -3,9 +3,11 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\AutomaticKimai\AudioRuntime;
 use App\AutomaticKimai\KimaiClient;
 use App\AutomaticKimai\LegacyCutoverAudit;
 use App\AutomaticKimai\LegacyImportRevision;
+use App\AutomaticKimai\LegacyResumeIndeterminate;
 use App\AutomaticKimai\LocalStore;
 use App\AutomaticKimai\PublicationGate;
 use Illuminate\Console\Command;
@@ -69,6 +71,15 @@ final class AutomaticKimaiCompleteCutover extends Command
                         throw new RuntimeException('Frozen snapshot changed during remote verification');
                     }
                     $store->retireLegacyWriterAuthorization();
+                    $generation=$store->legacyHandoffGeneration();
+                    $revisions=LegacyImportRevision::read($store);
+                    $audioCheckedAt=null;
+                    if ($audit['counts']['legacy_audio_metadata_samples']>0) {
+                        $audioCheckedAt=new \DateTimeImmutable('now',new \DateTimeZone('UTC'));
+                        if (!AudioRuntime::healthy($store->root(),$audioCheckedAt)) {
+                            throw new RuntimeException('PHP audio runtime is not healthy at cutover');
+                        }
+                    }
                     $store->write('cutover.json',[
                         // Old releases deliberately cannot accept this format.
                         'writer'=>PublicationGate::WRITER_FORMAT,'supervised_cutover_completed'=>true,
@@ -76,14 +87,20 @@ final class AutomaticKimaiCompleteCutover extends Command
                         'verified_user_id'=>$me['id'],'profile_id'=>$profile->get('profile_id'),
                         'history_snapshot_sha256'=>$digest,'snapshot_digest_format'=>'sqlite_files_v1',
                         'verified_at_utc'=>gmdate('c'),
-                        'connection_generation'=>$store->legacyHandoffGeneration(),
-                        'import_revisions'=>LegacyImportRevision::read($store),
+                        'connection_generation'=>$generation,
+                        'import_revisions'=>$revisions,
+                        'audio_runtime_checked_at_utc'=>$audioCheckedAt?->format('c'),
                     ]);
-                    if ($held)$store->releaseLegacyPublicationHold();
+                    if ($held||$this->option('resume-publication')) {
+                        $store->releaseLegacyPublicationHold();
+                    }
                 }
                 $this->line('CUTOVER_VERIFIED kimai_writes=0');
                 return self::SUCCESS;
             });
+        } catch (LegacyResumeIndeterminate) {
+            $this->error('CUTOVER_RESUME_INDETERMINATE: repeat verified cutover with --resume-publication; do not assume publication is blocked');
+            return self::FAILURE;
         } catch (Throwable $e) {
             // Do not disclose paths, account data or credentials.
             $this->error('CUTOVER_BLOCKED '.get_class($e));

@@ -118,7 +118,10 @@ php artisan automatic-kimai:complete-cutover --legacy-cache=/caminho/snapshot --
 A conclusão valida a identidade, o catálogo, a paridade do histórico, o
 hash do snapshot final e os registros publicados no Kimai configurado,
 sob o bloqueio de publicação. A paridade dos metadados de áudio é
-verificada separadamente da saúde do sampler. Se houver divergência ou
+verificada separadamente da saúde do sampler. A saúde é conferida de novo
+imediatamente antes de registrar a migração, com a data dessa conferência.
+Isso comprova a disponibilidade naquele momento, não uma garantia de
+funcionamento contínuo. Se houver divergência ou
 resultado remoto incerto, não prossiga até reconciliar os dados. Os
 comandos não enviam lançamentos ao Kimai nem habilitam a publicação automática.
 
@@ -138,7 +141,14 @@ concluída com a escrita explicitamente desativada, o bloqueio é preservado
 como estado privado de migração, inclusive ao salvar ou restaurar as
 configurações. Não é copiado para outro computador. Para retomar essa
 publicação, o responsável deve repetir a conclusão verificada do cutover
-com a opção adicional `--resume-publication`.
+com a opção adicional `--resume-publication`. A retomada mantém um
+bloqueio local pendente até a autorização e as credenciais serem gravadas
+de forma durável. Se uma interrupção deixar esse bloqueio, corrija o
+armazenamento e repita a conclusão verificada com a mesma opção. Se o
+comando informar `CUTOVER_RESUME_INDETERMINATE`, não presuma que a
+publicação está bloqueada: a autorização já foi gravada, mas a persistência
+da remoção do bloqueio pendente não pôde ser confirmada. Repita a
+verificação antes de continuar.
 
 As credenciais obsoletas de escrita são retiradas ao salvar configurações,
 antes de publicar e antes de gravar alterações no histórico importado.
