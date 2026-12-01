@@ -126,7 +126,6 @@ router.post('/close', (req, res) => {
 
     if (state.windows[id]) {
         state.windows[id].close();
-        delete state.windows[id];
     }
 
     res.sendStatus(200);
@@ -416,8 +415,8 @@ router.post('/open', (req, res) => {
         evt.preventDefault();
     });
 
-    window.on('close', () => {
-        if (state.windows[id]) {
+    window.on('closed', () => {
+        if (state.windows[id] === window) {
             delete state.windows[id];
         }
 
@@ -458,7 +457,11 @@ router.post('/open', (req, res) => {
         });
     }
 
-    window.webContents.on('did-finish-load', () => {
+    window.webContents.once('did-finish-load', () => {
+        if (state.initialWindowHidden) {
+            state.initialWindowHidden = false;
+            return;
+        }
         if (state.noFocusOnRestart && window.isVisible()) {
             return;
         }

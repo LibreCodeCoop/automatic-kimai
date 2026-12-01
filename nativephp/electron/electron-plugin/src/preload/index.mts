@@ -56,6 +56,15 @@ contextBridge.exposeInMainWorld('AutomaticKimaiUpdates', {
 });
 
 
+// Device-local controls for desktops where the system tray is hidden.
+contextBridge.exposeInMainWorld('AutomaticKimaiMonitoring', {
+    status: () => ipcRenderer.invoke('automatic-kimai:monitor-status'),
+    pause: () => ipcRenderer.invoke('automatic-kimai:monitor-pause'),
+    resume: () => ipcRenderer.invoke('automatic-kimai:monitor-resume'),
+    refresh: () => ipcRenderer.invoke('automatic-kimai:monitor-refresh'),
+    quit: () => ipcRenderer.invoke('automatic-kimai:monitor-quit'),
+});
+
 // -------------------------------------------------------------------
 // Log events
 // -------------------------------------------------------------------

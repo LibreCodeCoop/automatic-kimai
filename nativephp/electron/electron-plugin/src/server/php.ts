@@ -198,6 +198,7 @@ function callPhp(args, options, phpIniSettings = {}) {
     }
 
     return spawn(state.php, args, {
+        windowsHide: true,
         cwd: options.cwd,
         env: {
             ...process.env,
@@ -286,6 +287,16 @@ function startScheduler(secret, apiPort, phpIniSettings = {}) {
     };
 
     return callPhp(['artisan', 'schedule:run'], phpOptions, phpIniSettings);
+}
+
+function startDesktopMonitoring(action: string) {
+    if (!['status', 'analyze', 'telegram'].includes(action)) {
+        throw new Error('Invalid desktop monitoring action');
+    }
+    return callPhp(['artisan', 'automatic-kimai:desktop-monitor', action], {
+        cwd: getAppPath(),
+        env: getDefaultEnvironmentVariables(state.randomSecret, state.electronApiPort),
+    }, state.phpIni ?? {});
 }
 
 function getPath(name: string) {
@@ -558,4 +569,5 @@ export {
     runningSecureBuild,
     serveApp,
     startScheduler,
+    startDesktopMonitoring,
 };

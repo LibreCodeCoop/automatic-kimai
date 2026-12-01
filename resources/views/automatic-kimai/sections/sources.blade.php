@@ -5,13 +5,25 @@
 @endif
 <section>
 <h2>Escolha quais dados serão usados</h2>
+<div id="desktop-monitoring" hidden>
+<h3>Monitoramento em segundo plano</h3>
+<p id="desktop-monitor-label" role="status" aria-live="polite"></p>
+<div class="actions">
+<button type="button" id="desktop-monitor-toggle">Pausar monitoramento</button>
+<button type="button" id="desktop-monitor-refresh">Atualizar análise agora</button>
+<button type="button" id="desktop-monitor-quit">Encerrar Automatic Kimai</button>
+</div>
+<p class="muted">O ActivityWatch e serviços externos podem continuar em execução.</p>
+</div>
 <p class="muted">Essas opções controlam a coleta e também quais conexões são exibidas no aplicativo. Uma fonte habilitada sem credenciais não coleta dados até ser autenticada.</p>
 <form method="post" action="{{route('kimai.sources')}}">@csrf
 <div class="source-category">
 <h3>Atividade neste computador</h3>
 <div class="source-option">
 <input type="checkbox" checked disabled id="source-activitywatch" aria-describedby="aw-hint">
-<div><label for="source-activitywatch">ActivityWatch</label><p id="aw-hint">Atividade e inatividade local — necessária para identificar períodos observados.</p></div>
+<div><label for="source-activitywatch">ActivityWatch</label><p id="aw-hint">Atividade e inatividade local — necessária para identificar períodos observados.</p>
+<p id="aw-health" data-status-url="{{route('kimai.activitywatch-status')}}" role="status" aria-live="polite">Verificando os coletores…</p>
+<p><a href="https://activitywatch.net/downloads/" target="_blank" rel="noopener noreferrer">Instalar ActivityWatch</a> · <a href="https://docs.activitywatch.net/en/latest/getting-started.html#autostart" target="_blank" rel="noopener noreferrer">Configurar início com o sistema</a></p></div>
 </div>
 <div class="source-option">
 <input type="checkbox" name="source_chatgpt_browser" id="source-chatgpt_browser" value="1" @checked($sources['chatgpt_browser'])>
@@ -62,3 +74,44 @@
 </form>
 <p class="muted">Desativar uma fonte interrompe sua leitura e oculta a conexão, mas não revoga automaticamente as credenciais já autorizadas no serviço externo.</p>
 </section>
+
+<script>
+(() => {
+    const native=window.AutomaticKimaiMonitoring;
+    if (native) {
+        const section=document.getElementById('desktop-monitoring');
+        const status=document.getElementById('desktop-monitor-label');
+        const toggle=document.getElementById('desktop-monitor-toggle');
+        const refresh=document.getElementById('desktop-monitor-refresh');
+        const quit=document.getElementById('desktop-monitor-quit');
+        let paused=false;
+        const update=value => {
+            if (!value) return;
+            section.hidden=false;
+            paused=value.paused;
+            status.textContent=value.label;
+            toggle.textContent=paused?'Retomar monitoramento':'Pausar monitoramento';
+            toggle.disabled=value.external;
+            refresh.disabled=value.external||paused||value.busy||!value.canAnalyze;
+        };
+        const load=()=>native.status().then(update).catch(()=>{});
+        toggle.addEventListener('click',()=> (paused?native.resume():native.pause()).then(update).catch(load));
+        refresh.addEventListener('click',()=>native.refresh().then(update).catch(load));
+        quit.addEventListener('click',()=>native.quit().catch(()=>{}));
+        void load();
+        const timer=setInterval(load,5000);
+        window.addEventListener('pagehide',()=>clearInterval(timer),{once:true});
+    }
+    const label=document.getElementById('aw-health');
+    if (!label) return;
+    const messages={
+        connected:'Conectado — janela e inatividade em coleta.',
+        incomplete:'Servidor conectado, mas a coleta de janela ou inatividade está incompleta.',
+        unavailable:'Não foi possível conectar. Instale ou abra o ActivityWatch.',
+    };
+    fetch(label.dataset.statusUrl, {cache:'no-store',signal:AbortSignal.timeout(15000)})
+        .then(response => { if (!response.ok) throw new Error('Unavailable'); return response.json(); })
+        .then(status => { label.textContent=messages[status.state] ?? messages.unavailable; })
+        .catch(() => { label.textContent=messages.unavailable; });
+})();
+</script>

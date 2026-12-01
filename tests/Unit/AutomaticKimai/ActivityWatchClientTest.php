@@ -9,6 +9,36 @@ use PHPUnit\Framework\TestCase;
 
 final class ActivityWatchClientTest extends TestCase
 {
+    public function test_health_requires_recent_window_and_afk_events_even_without_last_updated(): void
+    {
+        $now=new DateTimeImmutable('2026-11-30T15:00:00+00:00');
+        $recent=true;
+        $client=new ActivityWatchClient('http://127.0.0.1:5600',
+            static function($route,$query)use(&$recent) {
+                if ($route==='/buckets/')return [
+                    'window'=>['type'=>'currentwindow','last_updated'=>null],
+                    'afk'=>['type'=>'afkstatus','last_updated'=>null],
+                ];
+                self::assertSame(1,$query['limit']);
+                if ($route==='/buckets/window/events')return [
+                    ['timestamp'=>'2026-11-30T14:59:55+00:00','duration'=>0,
+                        'data'=>['title'=>'Private fixture title']],
+                ];
+                if ($recent)return [['timestamp'=>'2026-11-30T14:55:00+00:00','duration'=>120]];
+                return [];
+            });
+        self::assertSame(['state'=>'connected','window'=>true,'afk'=>true],$client->health($now));
+        $recent=false;
+        self::assertSame(['state'=>'incomplete','window'=>true,'afk'=>false],$client->health($now));
+    }
+
+    public function test_health_reports_unavailable_without_exposing_transport_error(): void
+    {
+        $client=new ActivityWatchClient('http://127.0.0.1:5600',
+            static fn()=>throw new \RuntimeException('Private transport error'));
+        self::assertSame(['state'=>'unavailable','window'=>false,'afk'=>false],$client->health());
+    }
+
     public function test_local_only_endpoints(): void
     {
         $this->expectException(InvalidArgumentException::class);

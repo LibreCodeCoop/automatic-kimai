@@ -16,6 +16,7 @@ import {
 } from './server/index.js';
 import state from './server/state.js';
 import { notifyLaravel } from './server/utils.js';
+import { startDesktopMonitoring } from './server/php.js';
 
 // Workaround for CommonJS module
 import electronUpdater from 'electron-updater';
@@ -31,6 +32,15 @@ class NativePHP {
     // the updater. Other localhost web servers cannot invoke privileged IPC.
     public getAppPort(): number {
         return state.phpPort;
+    }
+
+    public setInitialWindowHidden(hidden: boolean) {
+        state.initialWindowHidden = hidden;
+    }
+
+    public startDesktopMonitoring(action: string) {
+        if (!state.phpPort || this.quitting) throw new Error('PHP runtime not available');
+        return startDesktopMonitoring(action);
     }
 
     public bootstrap(app: CrossProcessExports.App, icon: string, phpBinary: string, cert: string, appPath: string) {
@@ -106,7 +116,7 @@ class NativePHP {
         app.on('activate', function (event, hasVisibleWindows) {
             // On macOS it's common to re-create a window in the app when the
             // dock icon is clicked and there are no other windows open.
-            if (!hasVisibleWindows) {
+            if (!hasVisibleWindows && !Object.values(state.windows).some(window => !window.isDestroyed())) {
                 notifyLaravel('booted');
             }
 
@@ -202,7 +212,7 @@ class NativePHP {
              * open the contents of the protocol link within the same Electron instance.
              */
             if (process.platform !== 'darwin') {
-                const gotTheLock = app.requestSingleInstanceLock();
+                const gotTheLock = app.hasSingleInstanceLock() || app.requestSingleInstanceLock();
                 if (!gotTheLock) {
                     app.quit();
                     return;

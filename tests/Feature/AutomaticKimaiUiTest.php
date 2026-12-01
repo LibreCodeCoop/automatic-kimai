@@ -101,6 +101,25 @@ class AutomaticKimaiUiTest extends TestCase
         $this->get('http://evil.example/')->assertForbidden();
     }
 
+    public function test_sources_display_activitywatch_health_and_official_setup_links(): void
+    {
+        $this->get('http://localhost/?view=sources')->assertOk()
+            ->assertSee('id="aw-health"',false)
+            ->assertSee('Verificando os coletores')
+            ->assertSee('https://activitywatch.net/downloads/',false)
+            ->assertSee('activitywatch/status',false);
+    }
+
+    public function test_background_monitor_does_not_run_without_configured_profile(): void
+    {
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'analyze']));
+        self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'telegram']));
+        self::assertSame(1,\Illuminate\Support\Facades\Artisan::call(
+            'automatic-kimai:desktop-monitor',['action'=>'invalid']));
+    }
+
     public function test_automatic_publication_is_not_exposed_as_http_action(): void
     {
         $this->post('http://localhost/publish')->assertNotFound();

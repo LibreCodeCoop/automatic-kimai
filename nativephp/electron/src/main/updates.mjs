@@ -90,9 +90,10 @@ export function describeUpdate(release, currentVersion, platform, arch, canUseMa
 }
 
 export class DesktopUpdateManager {
-    constructor({ app, updater, fetchRelease, openExternal, broadcast, platform, arch, appPort, canUseMacUpdates = false, appImage = false, releaseAnnouncements = null, fetchReleaseNotes = null }) {
+    constructor({ app, updater, fetchRelease, openExternal, broadcast, platform, arch, appPort, canUseMacUpdates = false, appImage = false, releaseAnnouncements = null, fetchReleaseNotes = null, beforeInstall = () => {} }) {
         this.app = app;
         this.updater = updater;
+        this.beforeInstall = beforeInstall;
         this.fetchRelease = fetchRelease;
         this.openExternal = openExternal;
         this.broadcast = broadcast;
@@ -190,6 +191,7 @@ export class DesktopUpdateManager {
     restart() {
         if (!this.app.isPackaged || this.status.phase !== 'ready' || this.status.mode !== 'automatic') return false;
         this.change({ phase: 'installing', message: 'Reiniciando para instalar a atualização…' });
+        this.beforeInstall();
         this.updater.quitAndInstall(false, true);
         return true;
     }

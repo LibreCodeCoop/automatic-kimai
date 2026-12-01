@@ -19,6 +19,32 @@ para todos os sistemas operacionais.
 3. Acesse a sua instância Kimai por HTTPS e gere um token individual de API.
    Não compartilhe tokens, senhas, logs privados ou capturas com credenciais.
 
+## Monitoramento no aplicativo desktop
+
+Ao abrir o Automatic Kimai, consulte o estado real do ActivityWatch em
+**Fontes de dados** ou na bandeja do sistema. A configuração inicial oferece
+abrir a instalação existente ou instalar com a sua autorização (WinGet no
+Windows, Homebrew quando disponível no macOS). No Linux e quando não houver
+gerenciador disponível, o aplicativo abre a página oficial de downloads.
+Configure também o início automático do ActivityWatch seguindo as instruções
+da própria ferramenta. Os coletores de janela e inatividade precisam estar
+respondendo; a extensão de navegador continua opcional.
+
+O ícone da bandeja permite abrir a janela, consultar a última análise,
+atualizar, pausar e encerrar. Fechar a janela oculta a interface quando a
+bandeja é criada com sucesso. Use o atalho do aplicativo para reabri-la caso
+o ambiente gráfico não exiba a bandeja. Ative **Iniciar Automatic Kimai com
+o sistema** se desejar iniciar no login. O ActivityWatch é independente:
+pausar ou encerrar o Automatic Kimai não interrompe sua coleta.
+
+O desktop verifica o estado dos coletores a cada minuto, atualiza a análise
+aproximadamente a cada 30 minutos e consulta o Telegram autorizado a cada
+5 minutos. A análise periódica é somente leitura; não publica horas
+automaticamente. No Linux, temporizadores conhecidos do systemd têm
+precedência: a bandeja informa que o monitoramento é externo e não inicia
+um segundo ciclo. Pause ou encerre esses serviços no gerenciador do sistema
+se necessário. O coletor de metadados de áudio PipeWire continua separado.
+
 ## Conectar sua conta Kimai
 
 Na tela **Conta Kimai**, informe a URL HTTPS, o token e o fuso horário.

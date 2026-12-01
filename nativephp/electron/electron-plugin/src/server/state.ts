@@ -36,6 +36,7 @@ interface State {
     store: Store;
     findWindow: (id: string) => BrowserWindow | null;
     noFocusOnRestart: boolean;
+    initialWindowHidden: boolean;
     dockBounce: number;
 }
 
@@ -67,6 +68,7 @@ export default {
     windows: {},
     notifications: {},
     noFocusOnRestart: false,
+    initialWindowHidden: false,
     findWindow(id: string) {
         return this.windows[id] || null;
     },
