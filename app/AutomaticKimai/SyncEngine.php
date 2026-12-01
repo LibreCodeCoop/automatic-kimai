@@ -22,6 +22,8 @@ final class SyncEngine
         private readonly ?KimaiClient $kimai=null,
     ) {}
 
+    private array $telegramHistory=[];
+
     private function day(string $date,Profile $profile,DateTimeImmutable $clock): array
     {
         $lower=TimeMath::dayStart($date,$profile->zone);
@@ -169,6 +171,7 @@ final class SyncEngine
                 $sources['github']=['status'=>$result['status'],'events'=>count($result['events'])];
             } catch(Throwable){$sources['github']='unavailable_context_only';}
         }
+        $this->telegramHistory=[];
         if ($enabled['telegram']) {
             // MTProto calls can block or be rate-limited for minutes. Their
             // dedicated collector runs outside the main Kimai reconciliation
@@ -176,8 +179,9 @@ final class SyncEngine
             // Corrupt/stale optional metadata cannot break the main worklog
             // cycle. Never reuse it as if collection had succeeded.
             try {
-                $history=$this->store->read('telegram_scoped_history.json');
-                $cursor=$this->store->read('telegram_scan_cursor.json');
+                $telegramState=TelegramScanState::read($this->store);
+                $history=$telegramState['history'];
+                $cursor=$telegramState['cursor'];
                 $accountBinding=$this->store->read('telegram_selected_account.json');
             } catch (Throwable) {
                 $history=[];$cursor=[];$accountBinding=[];
@@ -199,6 +203,7 @@ final class SyncEngine
                     ($history['no_message_bodies_stored']??null)===true &&
                     is_array($history['scoped_client_chats']??null);
             } catch(Throwable) {}
+            if ($fresh)$this->telegramHistory=$history;
             $sources['telegram']=[
                 'status'=>$fresh?'ok':'needs_collection',
                 'matched_dialogs'=>$fresh?(int)($history['matched_dialog_count']??0):0,
@@ -236,7 +241,7 @@ final class SyncEngine
             }
         }
         $telegram=(($providerStatuses['telegram']['status']??'')==='ok')?
-            $this->store->read('telegram_scoped_history.json'):[];
+            $this->telegramHistory:[];
         foreach ($telegram['scoped_client_chats']??[] as $chat) {
             foreach (array_slice($chat['observations']??[],0,20_000) as $item) {
                 if (($item['outgoing']??false)!==true)continue;
@@ -268,6 +273,12 @@ final class SyncEngine
     }
 
     public function run(bool $apply=false,bool $captureOnly=false,?DateTimeImmutable $now=null): array
+    {
+        return MonitoringJobLock::run($this->store,'analysis',
+            fn()=>$this->runLocked($apply,$captureOnly,$now));
+    }
+
+    private function runLocked(bool $apply,bool $captureOnly,?DateTimeImmutable $now): array
     {
         $profile=$this->store->profile();
         if ($profile===null)throw new RuntimeException('Set up the Kimai account before synchronizing');

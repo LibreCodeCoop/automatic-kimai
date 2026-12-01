@@ -110,6 +110,25 @@ class AutomaticKimaiUiTest extends TestCase
             ->assertSee('activitywatch/status',false);
     }
 
+    public function test_analysis_lock_serializes_desktop_and_external_cycles(): void
+    {
+        $store=$this->app->make(\App\AutomaticKimai\LocalStore::class);
+        \App\AutomaticKimai\MonitoringJobLock::run($store,'analysis',function () use ($store) {
+            $other=new \App\AutomaticKimai\LocalStore($store->root());
+            try {
+                (new \App\AutomaticKimai\SyncEngine($other))->run();
+                self::fail('Concurrent analysis accepted');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('already running',$e->getMessage());
+            }
+        });
+        // Independent jobs can proceed even if an analysis is running.
+        \App\AutomaticKimai\MonitoringJobLock::run($store,'analysis',function () use ($store) {
+            self::assertSame('ok',\App\AutomaticKimai\MonitoringJobLock::run(
+                $store,'telegram',static fn()=>'ok'));
+        });
+    }
+
     public function test_background_monitor_does_not_run_without_configured_profile(): void
     {
         self::assertSame(0,\Illuminate\Support\Facades\Artisan::call(

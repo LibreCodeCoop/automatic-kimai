@@ -62,10 +62,16 @@ final class LocalStore
         if (!$file)throw new RuntimeException('Unable to reserve private file');
         chmod($tmp,0600);
         try {
-            if (fwrite($file,$payload)===false)throw new RuntimeException('Unable to write JSON');
-            fflush($file);
-        } finally {fclose($file);}
-        if (!rename($tmp,$path))throw new RuntimeException('Unable to publish private JSON');
+            try {
+                if (fwrite($file,$payload)!==strlen($payload)||!fflush($file)) {
+                    throw new RuntimeException('Unable to write complete JSON');
+                }
+            } finally {fclose($file);}
+            if (!rename($tmp,$path))throw new RuntimeException('Unable to publish private JSON');
+        } finally {
+            // A failed/partial write must never replace the old snapshot.
+            if (is_file($tmp))@unlink($tmp);
+        }
         chmod($path,0600);
     }
 

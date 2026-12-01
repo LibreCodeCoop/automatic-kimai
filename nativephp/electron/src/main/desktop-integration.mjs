@@ -7,27 +7,59 @@ const execute = promisify(execFile);
 export const AW_DOWNLOAD = 'https://activitywatch.net/downloads/';
 export const AW_AUTOSTART = 'https://docs.activitywatch.net/en/latest/getting-started.html#autostart';
 
-const externalUnits = [
-    'automatic-kimai-php-shadow.timer', 'automatic-kimai-php-telegram-scan.timer',
-    'automatic-kimai-php-audio.timer', 'automatic-kimai-php-approved-publisher.timer',
-    'automatic-kimai-daily-agent.timer', 'automatic-kimai-collect.timer',
-    'automatic-kimai-sessions.timer', 'automatic-kimai-approved-publisher.timer',
-    'automatic-kimai-telegram-scan.timer', 'automatic-kimai-enrich.timer',
-];
+// Only timers/services that actually own a given job suppress that job.
+const externalUnits = {
+    analyze: ['automatic-kimai-php-shadow', 'automatic-kimai-daily-agent'],
+    telegram: ['automatic-kimai-php-telegram-scan', 'automatic-kimai-telegram-scan'],
+};
 
-export async function hasExternalScheduler(platform = process.platform, run = execute) {
-    if (platform !== 'linux') return false;
-    for (const query of ['is-active', 'is-enabled']) {
+export async function externalMonitoringJobs(platform = process.platform, run = execute) {
+    const result = { analyze: false, telegram: false };
+    if (platform !== 'linux') return result;
+    await Promise.all(Object.entries(externalUnits).map(async ([job, units]) => {
         try {
-            await run('systemctl', ['--user', query, '--quiet', ...externalUnits], { timeout: 2500 });
-            return true; // Any known service is enough to avoid competing jobs.
+            await run('systemctl', ['--user', 'is-active', '--quiet',
+                ...units.flatMap(unit => [unit + '.timer', unit + '.service'])], { timeout: 2500 });
+            result[job] = true;
         } catch (error) {
-            // Exit 1/3/4 means no matching enabled/active unit. Missing systemd
-            // is normal on some desktops. Unexpected errors fail conservatively.
-            if (!['ENOENT', 1, 3, 4].includes(error.code)) return true;
+            // Missing systemd or inactive/not-found units: no active owner.
+            // Unexpected failures conservatively yield only the affected job.
+            if (!['ENOENT', 1, 3, 4].includes(error.code)) result[job] = true;
+        }
+    }));
+    return result;
+}
+
+// Prevent the tray action and first-run flow from starting simultaneous setup.
+export class ExclusiveSetup {
+    busy = false;
+    async run(operation, onChange = () => {}) {
+        if (this.busy) return false;
+        this.busy = true;
+        try {
+            onChange();
+            await operation();
+            return true;
+        } finally {
+            this.busy = false;
+            onChange();
         }
     }
-    return false;
+}
+
+// NativePHP's main window has the explicit ID "main". BrowserWindow's
+// generic creation event also fires for splash, print and auxiliary windows.
+export function onMainWindowCreated(app, handler) {
+    app.on('automatic-kimai:native-window-created', (id, window) => {
+        if (id === 'main') handler(window);
+    });
+}
+
+export function isBackgroundLaunch(app, platform = process.platform, argv = process.argv) {
+    if (argv.includes('--background')) return true;
+    if (platform !== 'darwin') return false;
+    try { return app.getLoginItemSettings().wasOpenedAtLogin === true; }
+    catch { return false; }
 }
 
 export function findActivityWatch(platform = process.platform, env = process.env, home = '', exists = existsSync) {
@@ -88,11 +120,11 @@ export function desktopExec(file) {
 export function loginSettings(app, platform = process.platform, env = process.env, executable = process.execPath) {
     if (!app.isPackaged) return { supported: false, get: () => false, set: () => {} };
     if (platform !== 'linux') {
-        const args = ['--background'];
+        const options = platform === 'win32' ? { args: ['--background'] } : {};
         return {
             supported: true,
-            get: () => app.getLoginItemSettings({ args }).openAtLogin,
-            set: enabled => app.setLoginItemSettings({ openAtLogin: enabled, args }),
+            get: () => app.getLoginItemSettings(options).openAtLogin,
+            set: enabled => app.setLoginItemSettings({ openAtLogin: enabled, ...options }),
         };
     }
     const root = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME)

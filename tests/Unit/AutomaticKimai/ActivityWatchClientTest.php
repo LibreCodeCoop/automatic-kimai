@@ -32,6 +32,75 @@ final class ActivityWatchClientTest extends TestCase
         self::assertSame(['state'=>'incomplete','window'=>true,'afk'=>false],$client->health($now));
     }
 
+    public function test_health_rotates_past_stale_buckets_with_bounded_requests(): void
+    {
+        $checked=[];$minute=0;
+        $client=new ActivityWatchClient('http://127.0.0.1:5600',
+            static function ($route,$query) use (&$checked,&$minute) {
+                if ($route==='/buckets/')return [
+                    'window-a'=>['type'=>'currentwindow'],
+                    'window-b'=>['type'=>'currentwindow'],
+                    'window-c'=>['type'=>'currentwindow'],
+                    'window-d'=>['type'=>'currentwindow'],
+                    'afk'=>['type'=>'afkstatus'],
+                ];
+                $checked[]=$route;
+                self::assertSame(1,$query['limit']);
+                if (in_array($route,['/buckets/window-d/events','/buckets/afk/events'],true)) {
+                    return [['timestamp'=>gmdate('c',$minute*60),'duration'=>0]];
+                }
+                return [];
+            });
+        // Unix minute divisible by four: first probe sees three stale buckets.
+        $minute=4*intdiv(29_935_000,4);
+        $now=new DateTimeImmutable('@'.($minute*60));
+        self::assertSame('incomplete',$client->health($now)['state']);
+        self::assertCount(4,$checked);
+        $checked=[];$minute++;
+        self::assertSame('connected',$client->health($now->modify('+1 minute'))['state']);
+        self::assertContains('/buckets/window-d/events',$checked);
+        self::assertLessThanOrEqual(4,count($checked));
+    }
+
+    public function test_health_remembers_successful_collectors_across_independent_rotations(): void
+    {
+        $dir=sys_get_temp_dir().'/aw-health-'.bin2hex(random_bytes(8));
+        $store=new \App\AutomaticKimai\LocalStore($dir);
+        $requests=0;$minute=30_000_000;
+        $client=new ActivityWatchClient('http://127.0.0.1:5600',
+            static function ($route,$query) use (&$requests,&$minute) {
+                if ($route==='/buckets/') {
+                    $buckets=[];
+                    for ($i=0;$i<10;$i++) {
+                        $buckets['window-'.$i]=['type'=>'currentwindow'];
+                        $buckets['afk-'.$i]=['type'=>'afkstatus'];
+                    }
+                    return $buckets;
+                }
+                $requests++;
+                if (in_array($route,['/buckets/window-0/events','/buckets/afk-6/events'],true)) {
+                    return [['timestamp'=>gmdate('c',$minute*60),'duration'=>0,'data'=>['title'=>'private']]];
+                }
+                return [];
+            });
+        try {
+            for ($i=0;$i<10;$i++) {
+                $minute=30_000_000+$i;
+                $requests=0;
+                $health=$client->health(new DateTimeImmutable('@'.($minute*60)),$store);
+                self::assertLessThanOrEqual(6,$requests);
+            }
+            self::assertSame('connected',$health['state']);
+            $raw=file_get_contents($dir.'/activitywatch_health_probe.json');
+            self::assertStringNotContainsString('private',$raw);
+            self::assertStringNotContainsString('window-0',$raw);
+            self::assertStringNotContainsString('afk-6',$raw);
+        } finally {
+            foreach (glob($dir.'/*')?:[] as $file)@unlink($file);
+            @rmdir($dir);
+        }
+    }
+
     public function test_health_reports_unavailable_without_exposing_transport_error(): void
     {
         $client=new ActivityWatchClient('http://127.0.0.1:5600',

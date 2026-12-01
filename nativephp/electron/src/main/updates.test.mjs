@@ -68,6 +68,22 @@ test('explicit download shows progress and explicit restart installs', async () 
     assert.equal(updater.installed, true);
 });
 
+test('an update installation failure restores a retryable error instead of remaining installing', async () => {
+    for (const asynchronous of [false, true]) {
+        const { manager, updater } = harness();
+        await manager.check();
+        await manager.download();
+        updater.quitAndInstall = () => {
+            if (!asynchronous) throw new Error('Installation failed');
+        };
+        assert.equal(manager.restart(), asynchronous);
+        if (asynchronous) updater.emit('error', new Error('Native installer unavailable'));
+        assert.equal(manager.snapshot().phase, 'error');
+        assert.match(manager.snapshot().message, /continua em execução/);
+        assert.equal((await manager.check()).phase, 'available');
+    }
+});
+
 test('macOS unsigned builds present official download without automatic install', async () => {
     const { manager } = harness({ platform: 'darwin' });
     const state = await manager.check();

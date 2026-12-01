@@ -246,8 +246,7 @@ final class TelegramWebLogin
             $settings['work_messenger_recommendations_reviewed']=false;
             $this->store->saveProfile(new Profile($settings));
         }
-        $this->store->write('telegram_scoped_history.json',[]);
-        $this->store->write('telegram_read_progress.json',[]);
+        TelegramScanState::clear($this->store);
         return ['status'=>'disconnected','enabled'=>false];
     }
 

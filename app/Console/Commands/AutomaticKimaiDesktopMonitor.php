@@ -24,7 +24,7 @@ final class AutomaticKimaiDesktopMonitor extends Command
                 $status=$store->status();
                 $this->line(json_encode([
                     'configured'=>$configured,
-                    'activitywatch'=>(new ActivityWatchClient())->health(),
+                    'activitywatch'=>(new ActivityWatchClient())->health(store:$store),
                     'lastAnalysis'=>$status['last_successful_utc']??null,
                     'analysisResult'=>$status['result']??'never_ran',
                     'telegram'=>$store->sources()['telegram'],

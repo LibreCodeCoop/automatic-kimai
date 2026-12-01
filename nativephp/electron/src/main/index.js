@@ -1,5 +1,5 @@
 import NativePHP from '#plugin';
-import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage, dialog } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage, dialog, autoUpdater as nativeAutoUpdater } from 'electron';
 import Store from 'electron-store';
 import path from 'path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -9,7 +9,7 @@ import { ReleaseAnnouncementTracker, FileReleaseAnnouncementStorage } from './re
 import { createSplash } from './splash.js';
 import { BackgroundMonitor } from './background-monitor.mjs';
 import { AW_DOWNLOAD, AW_AUTOSTART, findActivityWatch, launchActivityWatch, installActivityWatch,
-    hasExternalScheduler, loginSettings } from './desktop-integration.mjs';
+    externalMonitoringJobs, loginSettings, isBackgroundLaunch, ExclusiveSetup, onMainWindowCreated } from './desktop-integration.mjs';
 // Inherit User's PATH in Process & ChildProcess
 import fixPath from 'fix-path';
 fixPath();
@@ -118,14 +118,15 @@ let quitting = false;
 let mainWindow;
 let preferences;
 let login;
-let installingActivityWatch = false;
+const activityWatchSetup = new ExclusiveSetup();
+let updateClosing = false;
 let firstRunPrompt = false;
 let closePrompt = false;
 
 function showMainWindow(view) {
-    NativePHP.setInitialWindowHidden(false);
     const window = mainWindow;
     if (!window || window.isDestroyed()) return;
+    NativePHP.setInitialWindowHidden(false);
     if (view) {
         const port = NativePHP.getAppPort();
         if (Number.isInteger(port) && port > 1023) {
@@ -145,6 +146,10 @@ function stopBackground() {
 }
 
 app.on('before-quit', stopBackground);
+// Only allow updater-driven window closure when Electron actually begins
+// the native install handoff. A failed install request must leave the tray
+// and scheduler alive until the app really quits.
+nativeAutoUpdater.on('before-quit-for-update', () => { updateClosing = true; });
 app.on('second-instance', () => showMainWindow());
 app.on('activate', () => showMainWindow());
 
@@ -153,7 +158,12 @@ function activityWatchPath() {
 }
 
 async function prepareActivityWatch() {
-    if (installingActivityWatch || quitting) return;
+    if (quitting) return;
+    return activityWatchSetup.run(runPrepareActivityWatch, refreshTray);
+}
+
+async function runPrepareActivityWatch() {
+    if (quitting) return;
     const existing = activityWatchPath();
     if (existing) {
         if (!await launchActivityWatch(existing, shell)) await shell.openExternal(AW_DOWNLOAD);
@@ -170,8 +180,6 @@ async function prepareActivityWatch() {
         await shell.openExternal(AW_DOWNLOAD);
         return;
     }
-    installingActivityWatch = true;
-    refreshTray();
     try {
         const installed = await installActivityWatch();
         if (quitting) return;
@@ -188,17 +196,36 @@ async function prepareActivityWatch() {
             await dialog.showMessageBox({ type: 'warning', message: 'Não foi possível instalar pelo gerenciador de pacotes. Use a página oficial.' });
             await shell.openExternal(AW_DOWNLOAD);
         }
-    } finally {
-        installingActivityWatch = false;
-        if (!quitting) refreshTray();
     }
 }
 
+function maybeOfferActivityWatchSetup(aw, executable) {
+    // Hold the same guard from the first prompt through installation.
+    if (aw !== 'unavailable' || firstRunPrompt || activityWatchSetup.busy ||
+        preferences.get('activityWatchSetupOffered', false)) return;
+    firstRunPrompt = true;
+    preferences.set('activityWatchSetupOffered', true);
+    void activityWatchSetup.run(async () => {
+        const { response } = await dialog.showMessageBox({
+            type: 'info', title: 'Configurar ActivityWatch',
+            message: executable ? 'O ActivityWatch está instalado, mas não está respondendo.' : 'O ActivityWatch não foi detectado.',
+            detail: 'Ele é necessário para a análise de atividade e inatividade. Você pode configurar agora ou depois, pelo menu da bandeja ou pela página de fontes.',
+            buttons: [executable ? 'Abrir ActivityWatch' : 'Configurar ActivityWatch', 'Agora não'],
+            defaultId: 0, cancelId: 1,
+        });
+        if (response === 0 && !quitting) await runPrepareActivityWatch();
+    }, refreshTray).catch(() => {});
+}
+
 function refreshTray() {
-    if (quitting || !tray || tray.isDestroyed() || !monitor) return;
+    if (quitting || !monitor) return;
     const status = monitor.status;
     const aw = status.activitywatch?.state;
     const path = aw !== 'connected' ? activityWatchPath() : null;
+    if (!tray || tray.isDestroyed()) {
+        maybeOfferActivityWatchSetup(aw, path);
+        return;
+    }
     const awLabel = aw === 'connected' ? 'ActivityWatch conectado' :
         aw === 'incomplete' ? 'ActivityWatch: coleta incompleta' :
         aw === 'unknown' ? 'Verificando ActivityWatch…' :
@@ -208,7 +235,7 @@ function refreshTray() {
         date.toLocaleString('pt-BR') : 'ainda não realizada';
     const label = monitor.label();
     const tone = monitor.paused ? 'paused' : monitor.external ? 'external' :
-        label === 'Monitoramento ativo' ? 'active' : 'warning';
+        label.startsWith('Monitoramento ativo') ? 'active' : 'warning';
     tray.setImage(statusIcon(tone));
     tray.setToolTip('Automatic Kimai — ' + label);
     let loginEnabled = false;
@@ -219,12 +246,11 @@ function refreshTray() {
         { label: 'Última análise: ' + last, enabled: false },
         { type: 'separator' },
         { label: 'Abrir Automatic Kimai', click: () => showMainWindow() },
-        { label: 'Atualizar análise agora', enabled: !monitor.busy && !monitor.paused && !monitor.external &&
-            status.configured && aw === 'connected', click: () => void monitor.tick(true) },
+        { label: 'Atualizar análise agora', enabled: !monitor.busy && !monitor.paused && monitor.canAnalyze, click: () => void monitor.tick(true) },
         { label: monitor.paused ? 'Retomar monitoramento' : 'Pausar monitoramento', enabled: !monitor.external,
             click: () => monitor.setPaused(!monitor.paused) },
         { label: 'Configurações', click: () => showMainWindow('sources') },
-        { label: path ? 'Abrir ActivityWatch' : 'Instalar ActivityWatch', enabled: aw === 'unavailable' && !installingActivityWatch,
+        { label: path ? 'Abrir ActivityWatch' : 'Instalar ActivityWatch', enabled: aw === 'unavailable' && !activityWatchSetup.busy,
             click: () => void prepareActivityWatch().catch(() => {}) },
         { label: 'Configurar início do ActivityWatch', click: () => void shell.openExternal(AW_AUTOSTART).catch(() => {}) },
         { type: 'separator' },
@@ -238,21 +264,7 @@ function refreshTray() {
     ];
     tray.setContextMenu(Menu.buildFromTemplate(actions));
 
-    // Offer setup once, only after the real API probe has finished. Never
-    // install or start a separate collector without the user's confirmation.
-    if (aw === 'unavailable' && !firstRunPrompt && !preferences.get('activityWatchSetupOffered', false)) {
-        firstRunPrompt = true;
-        preferences.set('activityWatchSetupOffered', true);
-        void dialog.showMessageBox({
-            type: 'info', title: 'Configurar ActivityWatch',
-            message: path ? 'O ActivityWatch está instalado, mas não está respondendo.' : 'O ActivityWatch não foi detectado.',
-            detail: 'Ele é necessário para a análise de atividade e inatividade. Você pode configurar agora ou depois, pelo menu da bandeja.',
-            buttons: [path ? 'Abrir ActivityWatch' : 'Configurar ActivityWatch', 'Agora não'],
-            defaultId: 0, cancelId: 1,
-        }).then(({ response }) => {
-            if (response === 0 && !quitting) return prepareActivityWatch();
-        }).catch(() => {});
-    }
+    maybeOfferActivityWatchSetup(aw, path);
 }
 
 // Use the existing logo and paint only a small state indicator in its corner.
@@ -286,8 +298,7 @@ function registerMonitoringControls() {
     };
     const status = () => ({
         label: monitor.label(), paused: monitor.paused, external: monitor.external,
-        busy: monitor.busy, canAnalyze: monitor.status.configured &&
-            monitor.status.activitywatch?.state === 'connected',
+        busy: monitor.busy, canAnalyze: monitor.canAnalyze,
     });
     ipcMain.handle('automatic-kimai:monitor-status', guarded(status));
     ipcMain.handle('automatic-kimai:monitor-pause', guarded(() => {
@@ -299,7 +310,7 @@ function registerMonitoringControls() {
         return status();
     }));
     ipcMain.handle('automatic-kimai:monitor-refresh', guarded(() => {
-        if (!monitor.external && !monitor.paused) void monitor.tick(true);
+        if (monitor.canAnalyze && !monitor.paused) void monitor.tick(true);
         return status();
     }));
     ipcMain.handle('automatic-kimai:monitor-quit', guarded(async () => {
@@ -324,10 +335,10 @@ function setupBackground() {
         // On unsupported desktops, do not hide the only accessible window.
         tray = null;
     }
-    NativePHP.setInitialWindowHidden(Boolean(tray && process.argv.includes('--background')));
+    NativePHP.setInitialWindowHidden(Boolean(tray && isBackgroundLaunch(app)));
     monitor = new BackgroundMonitor({
         startCommand: action => NativePHP.startDesktopMonitoring(action),
-        externalScheduler: () => hasExternalScheduler(),
+        externalScheduler: () => externalMonitoringJobs(),
         preferences,
         isReady: () => Boolean(NativePHP.getAppPort()),
         onChange: refreshTray,
@@ -363,6 +374,7 @@ app.whenReady().then(() => {
             }),
             openExternal: () => shell.openExternal(RELEASES_URL),
             broadcast: status => {
+                if (status.phase === 'error') updateClosing = false;
                 for (const window of BrowserWindow.getAllWindows()) {
                     if (!window.isDestroyed()) window.webContents.send(UPDATE_CHANNEL, status);
                 }
@@ -372,7 +384,6 @@ app.whenReady().then(() => {
             appPort: () => NativePHP.getAppPort(),
             canUseMacUpdates: macUpdaterTrusted(),
             appImage: Boolean(process.env.APPIMAGE),
-            beforeInstall: stopBackground,
         });
         manager.registerIpc(ipcMain);
         // Never download an update in the background; this only checks.
@@ -388,27 +399,33 @@ app.whenReady().then(() => {
     }
 });
 
+onMainWindowCreated(app, window => {
+    mainWindow = window;
+    window.on('closed', () => {
+        if (mainWindow === window) mainWindow = null;
+    });
+    window.on('close', event => {
+        if (quitting || updateClosing || !tray || tray.isDestroyed()) return;
+        event.preventDefault();
+        if (!closePrompt && !preferences.get('closeExplained', false)) {
+            closePrompt = true;
+            const response = dialog.showMessageBoxSync(window, {
+                type: 'info', title: 'Automatic Kimai',
+                message: 'Continuar em segundo plano?',
+                detail: 'A janela será ocultada. Para reabrir, use a bandeja ou o atalho do aplicativo. Para parar o monitoramento interno, escolha Encerrar. O ActivityWatch e serviços externos podem continuar em execução.',
+                buttons: ['Continuar em segundo plano', 'Encerrar', 'Cancelar'], defaultId: 0, cancelId: 2,
+            });
+            if (response === 1) { app.quit(); return; }
+            if (response !== 0) { closePrompt = false; return; }
+            preferences.set('closeExplained', true);
+        }
+        window.hide();
+    });
+});
+
 app.on('browser-window-created', (event, window) => {
     if (creatingSplash || window === splashWindow) return;
     if (window !== splashWindow) {
-        mainWindow = window;
-        window.on('close', event => {
-            if (quitting || !tray || tray.isDestroyed()) return;
-            event.preventDefault();
-            if (!closePrompt && !preferences.get('closeExplained', false)) {
-                closePrompt = true;
-                const response = dialog.showMessageBoxSync(window, {
-                    type: 'info', title: 'Automatic Kimai',
-                    message: 'Continuar em segundo plano?',
-                    detail: 'A janela será ocultada. Para reabrir, use a bandeja ou o atalho do aplicativo. Para parar o monitoramento interno, escolha Encerrar. O ActivityWatch e serviços externos podem continuar em execução.',
-                    buttons: ['Continuar em segundo plano', 'Encerrar', 'Cancelar'], defaultId: 0, cancelId: 2,
-                });
-                if (response === 1) { app.quit(); return; }
-                if (response !== 0) { closePrompt = false; return; }
-                preferences.set('closeExplained', true);
-            }
-            window.hide();
-        });
         window.webContents.setWindowOpenHandler(({ url }) => {
             openInDefaultBrowser(url);
             return { action: 'deny' };

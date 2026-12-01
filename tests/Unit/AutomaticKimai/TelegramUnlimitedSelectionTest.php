@@ -6,6 +6,8 @@ namespace Tests\Unit\AutomaticKimai;
 use App\AutomaticKimai\LocalStore;
 use App\AutomaticKimai\Profile;
 use App\AutomaticKimai\TelegramCollector;
+use App\AutomaticKimai\TelegramScanState;
+use App\AutomaticKimai\MonitoringJobLock;
 use App\AutomaticKimai\TelegramGroupSelection;
 use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
@@ -98,14 +100,14 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         self::assertCount(250,array_unique(array_column($client->queries,'id')));
         foreach ($client->queries as $query)self::assertLessThanOrEqual(600,$query['limit']);
         self::assertSame(0,$last['remaining_in_round']);
-        $snapshot=$this->store->read('telegram_scoped_history.json');
+        $snapshot=TelegramScanState::read($this->store)['history'];
         self::assertSame(250,$snapshot['matched_dialog_count']);
         self::assertCount(250,$snapshot['scoped_client_chats']);
         self::assertTrue($snapshot['no_message_bodies_stored']);
         self::assertFalse($snapshot['read_receipts_sent']);
         self::assertStringNotContainsString('Confidential business',
             json_encode($snapshot));
-        self::assertSame(0,fileperms($this->dir.'/telegram_scan_cursor.json')&0077);
+        self::assertSame(0,fileperms($this->dir.'/'.TelegramScanState::FILE)&0077);
     }
 
     public function test_network_failure_does_not_advance_scan_cursor_or_store_partial_snapshot(): void
@@ -113,20 +115,20 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         $client=$this->fake();
         $now=new DateTimeImmutable('2026-11-15T16:00:00+00:00');
         (new TelegramCollector($this->store))->scan($client,$now);
-        $cursor=$this->store->read('telegram_scan_cursor.json');
-        $old=$this->store->read('telegram_scoped_history.json');
+        $cursor=TelegramScanState::read($this->store)['cursor'];
+        $old=TelegramScanState::read($this->store)['history'];
         $client->failOn=-1000000-25;
         try {
             (new TelegramCollector($this->store))->scan($client,$now->modify('+1 minute'));
             self::fail('Network failure must stop this page');
         } catch (RuntimeException) {
-            self::assertSame($cursor,$this->store->read('telegram_scan_cursor.json'));
-            self::assertSame($old,$this->store->read('telegram_scoped_history.json'));
+            self::assertSame($cursor,TelegramScanState::read($this->store)['cursor']);
+            self::assertSame($old,TelegramScanState::read($this->store)['history']);
         }
         $client->failOn=0;
         $result=(new TelegramCollector($this->store))->scan($client,$now->modify('+2 minutes'));
         self::assertSame(24,$result['groups_scanned_in_cycle']);
-        self::assertCount(48,$this->store->read('telegram_scoped_history.json')['scoped_client_chats']);
+        self::assertCount(48,TelegramScanState::read($this->store)['history']['scoped_client_chats']);
     }
 
     public function test_revoking_consent_during_inflight_history_discards_batch(): void
@@ -151,8 +153,8 @@ final class TelegramUnlimitedSelectionTest extends TestCase
             self::fail('Consent revocation must abort data persistence');
         } catch (RuntimeException) {
             self::assertFalse($this->store->sources()['telegram']);
-            self::assertSame([],$this->store->read('telegram_scoped_history.json'));
-            self::assertSame([],$this->store->read('telegram_scan_cursor.json'));
+            self::assertSame([],TelegramScanState::read($this->store)['history']);
+            self::assertSame([],TelegramScanState::read($this->store)['cursor']);
         }
     }
 
@@ -166,8 +168,47 @@ final class TelegramUnlimitedSelectionTest extends TestCase
             self::fail('A different account must not reuse selected peer IDs');
         } catch (RuntimeException) {
             self::assertSame([],$client->queries);
-            self::assertSame([],$this->store->read('telegram_scoped_history.json'));
+            self::assertSame([],TelegramScanState::read($this->store)['history']);
         }
+    }
+
+    public function test_external_and_desktop_scans_cannot_overlap_for_same_profile(): void
+    {
+        $client=$this->fake();
+        MonitoringJobLock::run($this->store,'telegram',function () use ($client) {
+            try {
+                (new TelegramCollector(new LocalStore($this->dir)))->scan($client);
+                self::fail('Concurrent collector started');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('already running',$e->getMessage());
+            }
+            self::assertSame([],$client->queries);
+            self::assertSame([],TelegramScanState::read($this->store)['history']);
+        });
+        (new TelegramCollector($this->store))->scan($client,new DateTimeImmutable('2026-11-15T16:00:00+00:00'));
+        self::assertCount(24,$client->queries);
+    }
+
+    public function test_combined_state_is_one_commit_and_reads_old_format_on_upgrade(): void
+    {
+        $this->store->write('telegram_scoped_history.json',['old'=>'history']);
+        $this->store->write('telegram_read_progress.json',['old'=>'progress']);
+        $this->store->write('telegram_scan_cursor.json',['old'=>'cursor']);
+        self::assertSame([
+            'history'=>['old'=>'history'],'progress'=>['old'=>'progress'],'cursor'=>['old'=>'cursor'],
+        ],TelegramScanState::read($this->store));
+        $previous=TelegramScanState::read($this->store);
+        // Simulate interruption before atomic rename: a partial temp file
+        // never changes the last committed snapshot.
+        $this->store->write(TelegramScanState::FILE.'.interrupted.tmp',['history'=>['new'=>1]]);
+        self::assertSame($previous,TelegramScanState::read($this->store));
+        TelegramScanState::commit($this->store,['new'=>'history'],['new'=>'progress'],['new'=>'cursor']);
+        self::assertSame([
+            'history'=>['new'=>'history'],'progress'=>['new'=>'progress'],'cursor'=>['new'=>'cursor'],
+        ],TelegramScanState::read($this->store));
+        TelegramScanState::clear($this->store);
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+        self::assertSame([],$this->store->read('telegram_scan_cursor.json'));
     }
 
     public function test_opt_out_stops_all_collection_without_network_access(): void

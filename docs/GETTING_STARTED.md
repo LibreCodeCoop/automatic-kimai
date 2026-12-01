@@ -40,10 +40,19 @@ pausar ou encerrar o Automatic Kimai não interrompe sua coleta.
 O desktop verifica o estado dos coletores a cada minuto, atualiza a análise
 aproximadamente a cada 30 minutos e consulta o Telegram autorizado a cada
 5 minutos. A análise periódica é somente leitura; não publica horas
-automaticamente. No Linux, temporizadores conhecidos do systemd têm
-precedência: a bandeja informa que o monitoramento é externo e não inicia
-um segundo ciclo. Pause ou encerre esses serviços no gerenciador do sistema
-se necessário. O coletor de metadados de áudio PipeWire continua separado.
+automaticamente. No Linux, temporizadores e serviços ativos conhecidos do systemd têm
+precedência por tarefa: um agendamento de análise não desativa a coleta
+do Telegram, nem vice-versa. O áudio e o publicador de aprovações não
+substituem essas tarefas. Os ciclos PHP compartilham bloqueios locais por
+tarefa para evitar concorrência. Pause ou encerre os serviços externos
+no gerenciador do sistema se necessário. O coletor de metadados de áudio PipeWire continua separado.
+
+A coleta do Telegram grava histórico, progresso e cursor juntos em um único
+snapshot local. Os arquivos anteriores são lidos ao atualizar; não são
+atualizados em paralelo. Ao retornar a uma versão anterior, o contexto
+local do Telegram poderá precisar ser coletado novamente. Desconectar a
+conta limpa ambos os formatos.
+
 
 ## Conectar sua conta Kimai
 

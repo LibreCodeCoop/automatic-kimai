@@ -31,6 +31,12 @@ final class TelegramCollector
 
     public function scan(?object $client=null,?DateTimeImmutable $now=null): array
     {
+        return MonitoringJobLock::run($this->store,'telegram',
+            fn()=>$this->scanLocked($client,$now));
+    }
+
+    private function scanLocked(?object $client,?DateTimeImmutable $now): array
+    {
         $profile=$this->store->profile();
         if (!$profile)throw new RuntimeException('Configure individual Kimai profile first');
         if (!$this->store->sources()['telegram']) {
@@ -55,8 +61,9 @@ final class TelegramCollector
         }
         try {
             $now??=new DateTimeImmutable();
-            $prior=$this->store->read('telegram_scoped_history.json');
-            $nextState=null;
+            $localState=TelegramScanState::read($this->store);
+            $prior=$localState['history'];
+            $nextState=null;$account=null;
             if ($ids!==[]) {
                 // A Telegram session can switch accounts between cycles.
                 // The selected IDs belong to the account that approved them.
@@ -73,7 +80,7 @@ final class TelegramCollector
                 $fingerprint=CanonicalJson::digest([
                     'profile'=>$profile->get('profile_id'),'ids'=>$ids,
                 ],false);
-                $state=$this->store->read('telegram_scan_cursor.json');
+                $state=$localState['cursor'];
                 $offset=($state['selection_hash']??null)===$fingerprint &&
                     is_int($state['next_index']??null) &&
                     $state['next_index']>=0 &&
@@ -104,26 +111,26 @@ final class TelegramCollector
                 $processed=$snapshot['matched_dialog_count'];
                 $remaining=0;$partial=false;
             }
-            // A person may revoke Telegram consent or remove a group while
-            // a slow MTProto batch is in flight. Recheck the exact allowlist
-            // BEFORE writing any of the returned metadata to disk.
-            $currentProfile=$this->store->profile();
-            $currentSources=$this->store->sources();
-            if (!$currentSources['telegram']||$currentProfile===null||
-                $currentProfile->get('work_messenger_dialog_ids')!==$ids||
-                $currentProfile->get('work_messenger_labels')!==$labels) {
-                throw new RuntimeException('Telegram selection changed during scan; discard this batch');
-            }
             $newChanges=TelegramReadProgress::compute($prior,$snapshot);
-            $progress=TelegramReadProgress::retain(
-                $this->store->read('telegram_read_progress.json'),$newChanges,$now);
-            // The cursor advances only after both local metadata files are
-            // committed. A crash before then repeats the same read-only page.
-            $this->store->write('telegram_scoped_history.json',$snapshot);
-            $this->store->write('telegram_read_progress.json',$progress);
-            if ($nextState!==null) {
-                $this->store->write('telegram_scan_cursor.json',$nextState);
-            }
+            $progress=TelegramReadProgress::retain($localState['progress'],$newChanges,$now);
+            // A killed process leaves either the previous complete snapshot
+            // or the next complete one. All three records advance together.
+            TelegramScanState::commit($this->store,$snapshot,$progress,$nextState??[],
+                function () use ($profile,$ids,$labels,$account) {
+                    // A person may revoke Telegram consent or remove a group while
+                    // a slow MTProto batch is in flight. Recheck the exact allowlist
+                    // BEFORE writing any of the returned metadata to disk.
+                    $currentProfile=$this->store->profile();
+                    $currentSources=$this->store->sources();
+                    if (!$currentSources['telegram']||$currentProfile===null||
+                        $currentProfile->get('profile_id')!==$profile->get('profile_id')||
+                        $currentProfile->get('work_messenger_dialog_ids')!==$ids||
+                        $currentProfile->get('work_messenger_labels')!==$labels||
+                        ($ids!==[] && !TelegramGroupSelection::selectionMatchesAccount(
+                            $this->store->read('telegram_selected_account.json'),$account,$currentProfile))) {
+                        throw new RuntimeException('Telegram selection changed during scan; discard this batch');
+                    }
+                });
             return [
                 'status'=>'ok','matched_dialogs'=>$snapshot['matched_dialog_count'],
                 'scoped_messages'=>array_sum(array_map(
