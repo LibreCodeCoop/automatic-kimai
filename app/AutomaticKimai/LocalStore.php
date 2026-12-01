@@ -65,12 +65,24 @@ final class LocalStore
         },2000);
     }
 
-    private function telegramScope(string $name,array $data): array
+    public function telegramScope(string $name,array $data): array
     {
+        if ($name==='sources.json') {
+            return [
+                'telegram'=>(bool)($data['telegram']??false),
+                'telegram_setup'=>(bool)($data['telegram_setup']??$data['telegram']??false),
+            ];
+        }
+        if ($name==='profile.json'&&$data!==[]) {
+            $data=array_replace([
+                'profile_id'=>'user','work_messenger_dialog_ids'=>[],
+                'work_messenger_labels'=>[],'work_messenger_group_titles'=>[],
+                'work_messenger_classification_labels'=>[],
+            ],$data);
+        }
         $keys=match($name) {
-            'sources.json'=>['telegram','telegram_setup'],
             'profile.json'=>['profile_id','work_messenger_dialog_ids',
-                'work_messenger_labels','work_messenger_group_titles'],
+                'work_messenger_labels','work_messenger_group_titles','work_messenger_classification_labels'],
             'telegram_selected_account.json'=>['account_id','selection_digest'],
         };
         $scope=[];
@@ -82,10 +94,10 @@ final class LocalStore
     {
         if (in_array($name,['profile.json','sources.json','telegram_selected_account.json'],true)) {
             $this->withTelegramStateLock(function () use ($name,$data) {
-                if ($this->telegramScope($name,$this->read($name))!==$this->telegramScope($name,$data)) {
-                    TelegramScanState::invalidate($this);
-                }
-                $this->writeJson($name,$data);
+                TelegramScanState::changeScope($this,$name,
+                    $this->telegramScope($name,$this->read($name)),
+                    $this->telegramScope($name,$data),
+                    fn()=>$this->writeJson($name,$data));
             });
             return;
         }

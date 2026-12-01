@@ -177,15 +177,15 @@ final class OptionalNextcloudSourcesTest extends TestCase
             'profile'=>$profile->get('profile_id'),
             'ids'=>$profile->get('work_messenger_dialog_ids'),
         ],false);
-        $this->local->write('telegram_scan_cursor.json',[
-            'selection_hash'=>$hash,'account_id'=>103456,
-            'last_success_utc'=>$at->format('c'),
-            'next_index'=>0,'selected_groups'=>1,
-        ]);
         $this->local->write('telegram_selected_account.json',[
             'account_id'=>103456,
             'selection_digest'=>\App\AutomaticKimai\TelegramGroupSelection::accountSelectionDigest(
                 103456,$profile),
+        ]);
+        $this->local->write('telegram_scan_cursor.json',[
+            'selection_hash'=>$hash,'account_id'=>103456,
+            'last_success_utc'=>$at->format('c'),
+            'next_index'=>0,'selected_groups'=>1,
         ]);
         $this->local->write('telegram_scoped_history.json',[
             'no_message_bodies_stored'=>true,'matched_dialog_count'=>1,
@@ -208,7 +208,13 @@ final class OptionalNextcloudSourcesTest extends TestCase
         $states=$external->invoke($engine,$profile,[],$at);
         self::assertSame(0,$requests);
         self::assertSame('ok',$states['telegram']['status']);
-        self::assertCount(1,$anchors->invoke($engine,$profile,$states));
+        self::assertCount(1,$anchors->invoke($engine,$profile,$states,null,$at));
+        // A consent change after the initial status read must prevent use
+        // of the previously validated history in the final local analysis.
+        $this->local->setSources(['telegram'=>false]);
+        self::assertSame([],$anchors->invoke($engine,$profile,$states,null,$at));
+        $this->local->setSources(['telegram'=>true]);
+        self::assertSame([],$anchors->invoke($engine,$profile,$states,null,$at));
         $stale=$external->invoke($engine,$profile,[],$at->modify('+3 hours'));
         self::assertSame('needs_collection',$stale['telegram']['status']);
         self::assertSame([],$anchors->invoke($engine,$profile,$stale));
@@ -224,6 +230,78 @@ final class OptionalNextcloudSourcesTest extends TestCase
         $corrupt=$external->invoke($engine,$profile,[],$at);
         self::assertSame('needs_collection',$corrupt['telegram']['status']);
         self::assertSame([],$anchors->invoke($engine,$profile,$corrupt));
+    }
+
+    public function test_unattended_cycle_does_not_publish_stale_telegram_context_after_revocation(): void
+    {
+        $profile=new Profile([
+            'profile_id'=>'worker','timezone'=>'America/Sao_Paulo',
+            'customer_id'=>2,'project_id'=>41,'activity_id'=>25,
+            'work_messenger_dialog_ids'=>[-100123],
+            'work_messenger_group_titles'=>['-100123'=>'Authorized work group'],
+        ]);
+        $this->local->saveProfile($profile);
+        $this->local->setSources(['telegram_setup'=>true,'telegram'=>true]);
+        $this->local->saveCredentials([
+            'KIMAI_BASE_URL'=>'https://kimai.example.org','KIMAI_API_TOKEN'=>'fixture-token',
+        ]);
+        $at=new DateTimeImmutable('2026-11-15T13:00:00-03:00');
+        $this->local->write('telegram_selected_account.json',[
+            'account_id'=>103456,
+            'selection_digest'=>\App\AutomaticKimai\TelegramGroupSelection::accountSelectionDigest(103456,$profile),
+        ]);
+        \App\AutomaticKimai\TelegramScanState::commit($this->local,[
+            'no_message_bodies_stored'=>true,'matched_dialog_count'=>1,
+            'scoped_client_chats'=>[[
+                'dialog_id'=>-100123,
+                'observations'=>[['timestamp_utc'=>'2026-11-15T15:55:00+00:00','outgoing'=>true]],
+            ]],
+        ],[],[
+            'selection_hash'=>\App\AutomaticKimai\CanonicalJson::digest([
+                'profile'=>'worker','ids'=>[-100123],
+            ],false),
+            'account_id'=>103456,'last_success_utc'=>$at->format('c'),
+        ]);
+        $watcher=new \App\AutomaticKimai\ActivityWatchClient('http://127.0.0.1:5600',static fn()=>[]);
+        $revoked=false;$writes=0;
+        $api=new \App\AutomaticKimai\KimaiClient('https://kimai.example.org','fixture-token',
+            function ($method,$path,$params,$payload) use (&$revoked,&$writes) {
+                if ($method!=='GET') {
+                    $writes++;
+                    throw new \RuntimeException('Unexpected remote write');
+                }
+                if ($path==='/timesheets'&&!$revoked) {
+                    // At this point external() has already read the valid
+                    // Telegram snapshot. A second request revokes consent.
+                    (new LocalStore($this->local->root()))->setSources(['telegram'=>false]);
+                    $revoked=true;
+                }
+                return ['status'=>200,'body'=>match($path) {
+                    '/users/me'=>['id'=>1,'timezone'=>'America/Sao_Paulo'],
+                    '/customers'=>[['id'=>2,'name'=>'Fixture','visible'=>true]],
+                    '/projects'=>[['id'=>41,'customer'=>2,'visible'=>true]],
+                    '/activities'=>[['id'=>25,'project'=>41,'visible'=>true]],
+                    '/timesheets'=>[],
+                    default=>throw new \RuntimeException('Unexpected GET'),
+                }];
+            });
+        $engine=new SyncEngine($this->local,$watcher,null,$api);
+        $status=(new ReflectionMethod(SyncEngine::class,'external'))->invoke($engine,$profile,[],$at);
+        self::assertSame('ok',$status['telegram']['status']);
+        try {
+            $engine->run(false,false,$at);
+            $report=$this->local->report();
+            self::assertSame('disabled',$report['sources']['telegram']['status']);
+            self::assertSame(0,$report['sources']['telegram']['matched_dialogs']);
+        } catch (\RuntimeException $e) {
+            // A combined installation may reject the entire cycle when its
+            // publication settings change. It must not commit a stale report.
+            self::assertStringContainsString('configurações mudaram',$e->getMessage());
+            self::assertFileDoesNotExist($this->local->root().'/review.json');
+        }
+        self::assertTrue($revoked);
+        self::assertSame(0,$writes);
+        self::assertSame([], \App\AutomaticKimai\TelegramScanState::read($this->local)['history']);
     }
 
     public function test_source_selection_can_precede_nextcloud_login_without_creating_credentials(): void

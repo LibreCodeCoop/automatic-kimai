@@ -22,8 +22,6 @@ final class SyncEngine
         private readonly ?KimaiClient $kimai=null,
     ) {}
 
-    private array $telegramHistory=[];
-
     public function run(bool $apply=false,bool $captureOnly=false,?DateTimeImmutable $now=null): array
     {
         return MonitoringJobLock::run($this->store,'analysis',
@@ -177,46 +175,8 @@ final class SyncEngine
                 $sources['github']=['status'=>$result['status'],'events'=>count($result['events'])];
             } catch(Throwable){$sources['github']='unavailable_context_only';}
         }
-        $this->telegramHistory=[];
         if ($enabled['telegram']) {
-            // MTProto calls can block or be rate-limited for minutes. Their
-            // dedicated collector runs outside the main Kimai reconciliation
-            // cycle; only a fresh, account-scoped completed batch is read here.
-            // Corrupt/stale optional metadata cannot break the main worklog
-            // cycle. Never reuse it as if collection had succeeded.
-            try {
-                $telegramState=TelegramScanState::read($this->store);
-                $history=$telegramState['history'];
-                $cursor=$telegramState['cursor'];
-                $accountBinding=$this->store->read('telegram_selected_account.json');
-            } catch (Throwable) {
-                $history=[];$cursor=[];$accountBinding=[];
-            }
-            $ids=$profile->get('work_messenger_dialog_ids');
-            $fingerprint=CanonicalJson::digest([
-                'profile'=>$profile->get('profile_id'),'ids'=>$ids,
-            ],false);
-            $fresh=false;
-            try {
-                $stamp=TimeMath::parse((string)($cursor['last_success_utc']??''));
-                $elapsed=$now->getTimestamp()-$stamp->getTimestamp();
-                $accountId=$cursor['account_id']??null;
-                $fresh=$elapsed>=-60 && $elapsed<=7200 &&
-                    $ids!==[] && is_int($accountId) &&
-                    TelegramGroupSelection::selectionMatchesAccount(
-                        $accountBinding,$accountId,$profile) &&
-                    ($cursor['selection_hash']??null)===$fingerprint &&
-                    ($history['no_message_bodies_stored']??null)===true &&
-                    is_array($history['scoped_client_chats']??null);
-            } catch(Throwable) {}
-            if ($fresh)$this->telegramHistory=$history;
-            $sources['telegram']=[
-                'status'=>$fresh?'ok':'needs_collection',
-                'matched_dialogs'=>$fresh?(int)($history['matched_dialog_count']??0):0,
-                'read_position_advances'=>0,
-                'partial_round'=>$fresh && ($history['incomplete_round']??false)===true,
-                'eligible_for_auto_publication'=>false,
-            ];
+            [$sources['telegram']]=$this->telegramContext($profile,$now);
         }
         foreach (['chatgpt_browser','claude_browser'] as $name) {
             if ($enabled[$name])$sources[$name]='ActivityWatch browser metadata only';
@@ -224,7 +184,56 @@ final class SyncEngine
         return $sources;
     }
 
-    private function actionAnchors(Profile $profile,array $providerStatuses): array
+    /** Read current consent and a fresh account-bound snapshot together.
+     * No cached history survives an intervening settings change. */
+    private function telegramContext(Profile $profile,DateTimeImmutable $now): array
+    {
+        $unavailable=[
+            'status'=>'needs_collection','matched_dialogs'=>0,'read_position_advances'=>0,
+            'partial_round'=>false,'eligible_for_auto_publication'=>false,
+        ];
+        try {
+            return $this->store->withTelegramStateLock(function () use ($profile,$now,$unavailable) {
+                $current=$this->store->profile();
+                if (!$this->store->sources()['telegram']) {
+                    return [array_replace($unavailable,['status'=>'disabled']),[]];
+                }
+                if ($current===null||
+                    $this->store->telegramScope('profile.json',$current->toArray())!==
+                    $this->store->telegramScope('profile.json',$profile->toArray())) {
+                    return [$unavailable,[]];
+                }
+                $state=TelegramScanState::read($this->store);
+                $history=$state['history'];$cursor=$state['cursor'];
+                $ids=$profile->get('work_messenger_dialog_ids');
+                $fingerprint=CanonicalJson::digest([
+                    'profile'=>$profile->get('profile_id'),'ids'=>$ids,
+                ],false);
+                if (!is_string($cursor['last_success_utc']??null)||$cursor['last_success_utc']==='') {
+                    return [$unavailable,[]];
+                }
+                $stamp=TimeMath::parse($cursor['last_success_utc']);
+                $elapsed=$now->getTimestamp()-$stamp->getTimestamp();
+                $accountId=$cursor['account_id']??null;
+                $fresh=$elapsed>=-60&&$elapsed<=7200&&$ids!==[]&&is_int($accountId)&&
+                    TelegramGroupSelection::selectionMatchesAccount(
+                        $this->store->read('telegram_selected_account.json'),$accountId,$profile)&&
+                    ($cursor['selection_hash']??null)===$fingerprint&&
+                    ($history['no_message_bodies_stored']??null)===true&&
+                    is_array($history['scoped_client_chats']??null);
+                if (!$fresh)return [$unavailable,[]];
+                return [array_replace($unavailable,[
+                    'status'=>'ok','matched_dialogs'=>(int)($history['matched_dialog_count']??0),
+                    'partial_round'=>($history['incomplete_round']??false)===true,
+                ]),$history];
+            });
+        } catch (Throwable) {
+            return [$unavailable,[]];
+        }
+    }
+
+    private function actionAnchors(Profile $profile,array $providerStatuses,?array $telegramHistory=null,
+                                   ?DateTimeImmutable $now=null): array
     {
         $actions=[];
         $talk=(($providerStatuses['nextcloud_talk']['status']??'')==='ok')?
@@ -246,8 +255,11 @@ final class SyncEngine
                 catch(Throwable){}
             }
         }
-        $telegram=(($providerStatuses['telegram']['status']??'')==='ok')?
-            $this->telegramHistory:[];
+        $telegram=[];
+        if (($providerStatuses['telegram']['status']??'')==='ok') {
+            $telegram=$telegramHistory??$this->telegramContext($profile,
+                $now??new DateTimeImmutable())[1];
+        }
         foreach ($telegram['scoped_client_chats']??[] as $chat) {
             foreach (array_slice($chat['observations']??[],0,20_000) as $item) {
                 if (($item['outgoing']??false)!==true)continue;
@@ -355,7 +367,7 @@ final class SyncEngine
                     }
                     $calendar=(($sources['nextcloud_calendar']['status']??'')==='ok')?
                         ($this->store->read('calendar_work_context.json')['events']??[]):[];
-                    $anchors=$this->actionAnchors($profile,$sources);
+                    $coverageRemote=$remote;
                     $restoreMissing=$apply &&
                         ($this->store->read('cutover.json')['restore_missing_nonbillable_previews']??false)===true;
                     $coverage=new Coverage();$segmenter=new Segmenter();
@@ -435,8 +447,8 @@ final class SyncEngine
                         }
                         $report['days'][]=[
                             'day'=>$day,'warning'=>$warning,'sessions'=>$sessions,
-                            'coverage_gaps'=>$warning?[]:$coverage->observedGaps($day,$events,$remote,$profile,$clock,$calendar,$anchors),
-                            'review_intervals'=>$warning?[]:$coverage->reviewable($day,$events,$remote,$profile,$clock,$calendar,$anchors),
+                            'coverage_gaps'=>[],
+                            'review_intervals'=>[],
                             'calendar_gap_alerts'=>$coverage->calendarGaps($day,$calendar,$remote,$profile,$clock),
                             'missing_workday_alerts'=>$coverage->missingWorkday($day,$remote,$profile,$clock),
                         ];
@@ -445,14 +457,8 @@ final class SyncEngine
                         // Recalculate missing-work alerts with a fresh GET
                         // after remote changes, mirroring the Python runtime.
                         $updated=$api->timesheets($userId,$days,$profile->zone);
+                        $coverageRemote=$updated;
                         foreach ($report['days'] as &$currentDay) {
-                            [$events,$warning]=$this->readEvidence($currentDay['day']);
-                            if (!$warning) {
-                                $currentDay['coverage_gaps']=$coverage->observedGaps(
-                                    $currentDay['day'],$events,$updated,$profile,$clock,$calendar,$anchors);
-                                $currentDay['review_intervals']=$coverage->reviewable(
-                                    $currentDay['day'],$events,$updated,$profile,$clock,$calendar,$anchors);
-                            }
                             $currentDay['calendar_gap_alerts']=$coverage->calendarGaps(
                                 $currentDay['day'],$calendar,$updated,$profile,$clock);
                             $currentDay['missing_workday_alerts']=$coverage->missingWorkday(
@@ -502,45 +508,69 @@ final class SyncEngine
                                 $reviewEvidenceByDay[$day]=$olderWarning?[]:$olderEvents;
                             }
                         }
-                        $report['automatic_review']=$queue->autoAssess(
-                            $reviewEvidenceByDay,$allRemote,$profile,$anchors,$remoteDates);
-                        $currentQueue=$queue->rows();
-                        $report['manual_queue_pending_count']=count(array_filter(
-                            $currentQueue,static fn($r)=>in_array($r['status'],
-                                ['draft','conflict','needs_reapproval','uncertain'],true)));
-                        $report['auto_observed_count']=count(array_filter(
-                            $currentQueue,static fn($r)=>$r['status']==='auto_observed'));
-                        $report['review_queue_count']=count($currentQueue);
+                        $this->store->withTelegramStateLock(function () use (
+                            &$report,$sources,$profile,$clock,$coverage,$calendar,$coverageRemote,
+                            $queue,$reviewEvidenceByDay,$allRemote,$remoteDates
+                        ) {
+                            // All remote GET/POST operations are complete.
+                            // Revalidate consent and selection at the point of
+                            // local use, and retain the lock until the report
+                            // and queue assessment have been published.
+                            $telegram=[];
+                            if (isset($sources['telegram'])) {
+                                [$report['sources']['telegram'],$telegram]=$this->telegramContext($profile,$clock);
+                            }
+                            $anchors=$this->actionAnchors($profile,$report['sources'],$telegram);
+                            foreach ($report['days'] as &$dayReport) {
+                                if ($dayReport['warning'])continue;
+                                $date=$dayReport['day'];
+                                $events=$reviewEvidenceByDay[$date]??[];
+                                $dayReport['coverage_gaps']=$coverage->observedGaps(
+                                    $date,$events,$coverageRemote,$profile,$clock,$calendar,$anchors);
+                                $dayReport['review_intervals']=$coverage->reviewable(
+                                    $date,$events,$coverageRemote,$profile,$clock,$calendar,$anchors);
+                            }
+                            unset($dayReport);
+                            $report['automatic_review']=$queue->autoAssess(
+                                $reviewEvidenceByDay,$allRemote,$profile,$anchors,$remoteDates);
+                            $currentQueue=$queue->rows();
+                            $report['manual_queue_pending_count']=count(array_filter(
+                                $currentQueue,static fn($r)=>in_array($r['status'],
+                                    ['draft','conflict','needs_reapproval','uncertain'],true)));
+                            $report['auto_observed_count']=count(array_filter(
+                                $currentQueue,static fn($r)=>$r['status']==='auto_observed'));
+                            $report['review_queue_count']=count($currentQueue);
+                            foreach (['coverage_gaps'=>'coverage_gap_count',
+                                'review_intervals'=>'manual_review_interval_count',
+                                'calendar_gap_alerts'=>'calendar_gap_count',
+                                'missing_workday_alerts'=>'missing_workday_count'] as $field=>$counter) {
+                                $report[$counter]=array_sum(array_map(static fn($day)=>count($day[$field]),$report['days']));
+                            }
+                            $report['overnight_review_count']=0;
+                            $lastEnd=[];
+                            foreach ($report['days'] as &$day) {
+                                foreach ($day['sessions'] as &$session) {
+                                    if ($session['action']==='review' &&
+                                        substr($session['begin'],11,5)==='00:00' &&
+                                        isset($lastEnd[$session['begin']])) {
+                                        $session['possible_overnight_continuation']=true;
+                                        $report['overnight_review_count']++;
+                                    }
+                                    $start=TimeMath::parse($session['begin'],$profile->zone);
+                                    $end=TimeMath::parse($session['end'],$profile->zone);
+                                    if ($start->format('Y-m-d')!==$end->format('Y-m-d') &&
+                                        $end->format('H:i')==='00:00') {
+                                        $lastEnd[$session['end']]=true;
+                                    }
+                                }
+                                unset($session);
+                            }
+                            unset($day);
+                            $this->store->write('review.json',$report);
+                        });
                     } finally {
                         $queue->close();
                     }
-                    foreach (['coverage_gaps'=>'coverage_gap_count',
-                        'review_intervals'=>'manual_review_interval_count',
-                        'calendar_gap_alerts'=>'calendar_gap_count',
-                        'missing_workday_alerts'=>'missing_workday_count'] as $field=>$counter) {
-                        $report[$counter]=array_sum(array_map(static fn($day)=>count($day[$field]),$report['days']));
-                    }
-                    $report['overnight_review_count']=0;
-                    $lastEnd=[];
-                    foreach ($report['days'] as &$day) {
-                        foreach ($day['sessions'] as &$session) {
-                            if ($session['action']==='review' &&
-                                substr($session['begin'],11,5)==='00:00' &&
-                                isset($lastEnd[$session['begin']])) {
-                                $session['possible_overnight_continuation']=true;
-                                $report['overnight_review_count']++;
-                            }
-                            $start=TimeMath::parse($session['begin'],$profile->zone);
-                            $end=TimeMath::parse($session['end'],$profile->zone);
-                            if ($start->format('Y-m-d')!==$end->format('Y-m-d') &&
-                                $end->format('H:i')==='00:00') {
-                                $lastEnd[$session['end']]=true;
-                            }
-                        }
-                        unset($session);
-                    }
-                    unset($day);
-                    $this->store->write('review.json',$report);
                     $status['result']='success';
                     foreach (['coverage_gap_count','manual_review_interval_count',
                         'calendar_gap_count','missing_workday_count','overnight_review_count',

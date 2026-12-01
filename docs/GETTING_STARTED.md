@@ -48,17 +48,25 @@ tarefa para evitar concorrência. Pause ou encerre os serviços externos
 no gerenciador do sistema se necessário. O coletor de metadados de áudio PipeWire continua separado.
 
 A coleta do Telegram grava histórico, progresso e cursor juntos em um
-snapshot local. As cópias compatíveis com versões anteriores são atualizadas
-depois do snapshot, com recuperação automática se uma interrupção ocorrer
-durante a atualização. Alterações de consentimento ou da seleção invalidam
-as coletas em andamento; desconectar limpa os dois formatos. Arquivos
-temporários abandonados são removidos na recuperação ou na desconexão.
+snapshot local. As cópias compatíveis são atualizadas após o snapshot.
+Se uma interrupção deixar a projeção incompleta, a próxima versão não
+republica dados cuja autorização não possa comprovar: descarta o cache
+ambíguo e inicia uma nova coleta. Uma projeção já concluída é preservada.
+O histórico de horas no Kimai não é alterado por essa recuperação.
+
+Alterações reais de consentimento, conta ou seleção invalidam as coletas
+em andamento e retiram o cache anterior, inclusive arquivos de versões
+legadas. Uma gravação de configurações rejeitada conserva a autorização
+e o snapshot anteriores. Arquivos temporários abandonados da coleta
+são removidos na recuperação ou na desconexão.
 
 Antes de retornar a uma versão anterior, encerre a versão atual normalmente.
-Se houve interrupção durante uma gravação, abra a versão atual novamente
-para concluir a recuperação antes do rollback. Versões antigas não possuem
-a mesma garantia de atomicidade entre os três arquivos. Não execute versões
-diferentes simultaneamente no mesmo diretório de dados.
+Se houve interrupção, abra a versão atual novamente para concluir a
+recuperação antes do rollback. Versões antigas não registram todas as
+transições de consentimento: se uma versão antiga desativar e reativar
+a mesma seleção sem deixar nenhuma alteração observável, a versão nova
+não consegue distinguir essa operação de uma configuração intacta.
+Não execute versões diferentes simultaneamente no mesmo diretório de dados.
 
 
 ## Conectar sua conta Kimai

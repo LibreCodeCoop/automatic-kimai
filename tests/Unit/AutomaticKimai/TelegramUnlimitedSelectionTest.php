@@ -310,7 +310,7 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         self::assertSame([],$this->store->read('telegram_scoped_history.json'));
     }
 
-    public function test_interrupted_projection_recovers_latest_snapshot_for_downgrade(): void
+    public function test_partial_projection_is_discarded_and_recollected(): void
     {
         $files=['history'=>'telegram_scoped_history.json','progress'=>'telegram_read_progress.json',
             'cursor'=>'telegram_scan_cursor.json'];
@@ -328,29 +328,134 @@ final class TelegramUnlimitedSelectionTest extends TestCase
         $this->store->write(TelegramScanState::FILE,$state);
         $this->store->write($files['progress'],$before['progress']);
         $this->store->write($files['cursor'],$before['cursor']);
-        self::assertSame($new,TelegramScanState::read($this->store));
-        foreach ($files as $key=>$name)self::assertSame($new[$key]['new'],$this->store->read($name)['new']);
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+        foreach ($files as $name)self::assertSame([],$this->store->read($name));
         self::assertArrayNotHasKey('projection_before',$this->store->read(TelegramScanState::FILE));
     }
 
-    public function test_downgraded_logout_cannot_complete_an_interrupted_projection(): void
+    public function test_downgraded_logout_and_reenable_cannot_replay_unprojected_snapshot(): void
     {
         TelegramScanState::commit($this->store,['private'=>'old account'],[],[]);
         $state=$this->store->read(TelegramScanState::FILE);
         $empty=['history'=>[],'progress'=>[],'cursor'=>[]];
         $state['projection_before']=array_map(
             static fn($part)=>\App\AutomaticKimai\CanonicalJson::digest($part,false),$empty);
+        $state['projection_pending']=true;
         $state['projection_clear']=false;
         $this->store->write(TelegramScanState::FILE,$state);
-        // The downgraded release has no generation invalidation mechanism.
+        // First publication stopped before any legacy projection. The
+        // downgraded logout/re-enable returns to the same effective scope.
         $sources=$this->store->sources();
-        $sources['telegram']=false;
-        file_put_contents($this->dir.'/sources.json',json_encode($sources,JSON_THROW_ON_ERROR));
+        foreach ([false,true] as $enabled) {
+            $sources['telegram']=$enabled;
+            file_put_contents($this->dir.'/sources.json',json_encode($sources,JSON_THROW_ON_ERROR));
+        }
         foreach (['telegram_scoped_history.json','telegram_read_progress.json','telegram_scan_cursor.json'] as $name) {
             $this->store->write($name,[]);
         }
+        self::assertTrue($this->store->sources()['telegram']);
         self::assertSame($empty,TelegramScanState::read($this->store));
         self::assertStringNotContainsString('old account',file_get_contents($this->dir.'/'.TelegramScanState::FILE));
+    }
+
+    public function test_completed_projection_survives_interrupt_before_final_marker(): void
+    {
+        $snapshot=['history'=>['current'=>1],'progress'=>['current'=>2],'cursor'=>['current'=>3]];
+        TelegramScanState::commit($this->store,$snapshot['history'],$snapshot['progress'],$snapshot['cursor']);
+        $state=$this->store->read(TelegramScanState::FILE);
+        $state['projection_pending']=true;
+        $state['projection_clear']=false;
+        $this->store->write(TelegramScanState::FILE,$state);
+        self::assertSame($snapshot,TelegramScanState::read($this->store));
+        self::assertSame($state['generation'],TelegramScanState::generation($this->store));
+        self::assertArrayNotHasKey('projection_pending',$this->store->read(TelegramScanState::FILE));
+    }
+
+    public function test_legacy_default_does_not_invalidate_unrelated_source_change(): void
+    {
+        $sources=$this->store->sources();
+        unset($sources['telegram_setup']);
+        file_put_contents($this->dir.'/sources.json',json_encode($sources,JSON_THROW_ON_ERROR));
+        TelegramScanState::commit($this->store,['current'=>1],[],[]);
+        $generation=TelegramScanState::generation($this->store);
+        $this->store->setSources(['github'=>true]);
+        self::assertTrue($this->store->sources()['telegram_setup']);
+        self::assertSame($generation,TelegramScanState::generation($this->store));
+        self::assertSame(['current'=>1],TelegramScanState::read($this->store)['history']);
+    }
+
+    public function test_legacy_only_history_is_retired_on_disable_before_first_read(): void
+    {
+        unlink($this->dir.'/'.TelegramScanState::FILE);
+        $this->store->write('telegram_scoped_history.json',['private'=>'previous scope']);
+        $this->store->write('telegram_read_progress.json',['private'=>1]);
+        $this->store->write('telegram_scan_cursor.json',['private'=>2]);
+        $this->store->setSources(['telegram'=>false]);
+        $this->store->setSources(['telegram'=>true]);
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+        foreach (['telegram_scoped_history.json','telegram_read_progress.json','telegram_scan_cursor.json'] as $name) {
+            self::assertSame([],$this->store->read($name));
+        }
+    }
+
+    public function test_failed_settings_save_preserves_scope_generation_and_snapshot(): void
+    {
+        TelegramScanState::commit($this->store,['current'=>1],['current'=>2],['current'=>3]);
+        $before=$this->store->profile()->toArray();
+        $generation=TelegramScanState::generation($this->store);
+        $snapshot=TelegramScanState::read($this->store);
+        try {
+            // Valid scope digest, but JSON encoding of another field fails.
+            $this->store->write('profile.json',array_replace($before,[
+                'work_messenger_labels'=>['Different selection'],
+                'work_topic_hints'=>["\xB1"],
+            ]));
+            self::fail('Invalid UTF-8 should fail settings write');
+        } catch (\JsonException) {}
+        self::assertSame($before,$this->store->profile()->toArray());
+        self::assertSame($generation,TelegramScanState::generation($this->store));
+        self::assertSame($snapshot,TelegramScanState::read($this->store));
+        self::assertSame([],$this->store->read('telegram_scope_transition.json'));
+    }
+
+    public function test_interrupted_scope_save_recovers_committed_change_before_reuse(): void
+    {
+        TelegramScanState::commit($this->store,['old'=>1],[],[]);
+        $before=$this->store->sources();
+        $after=array_replace($before,['telegram'=>false]);
+        $generation=str_repeat('a',32);
+        $this->store->write('telegram_scope_transition.json',[
+            'file'=>'sources.json','generation'=>$generation,
+            'before'=>\App\AutomaticKimai\CanonicalJson::digest($this->store->telegramScope('sources.json',$before),false),
+            'after'=>\App\AutomaticKimai\CanonicalJson::digest($this->store->telegramScope('sources.json',$after),false),
+        ]);
+        // Process stopped after the atomic settings replacement.
+        file_put_contents($this->dir.'/sources.json',json_encode($after,JSON_THROW_ON_ERROR));
+        self::assertSame(['history'=>[],'progress'=>[],'cursor'=>[]],TelegramScanState::read($this->store));
+        self::assertSame($generation,TelegramScanState::generation($this->store));
+        self::assertSame([],$this->store->read('telegram_scope_transition.json'));
+    }
+
+    public function test_literal_root_cleanup_never_enumerates_glob_matching_sibling(): void
+    {
+        $name=TelegramScanState::FILE.'.012345abcdef.tmp';
+        $literal=$this->dir.'/profile[1]';
+        $sibling=$this->dir.'/profile1';
+        mkdir($literal,0700);mkdir($sibling,0700);
+        try {
+            file_put_contents($literal.'/'.$name,'abandoned');
+            file_put_contents($sibling.'/'.$name,'other profile');
+            TelegramScanState::read(new LocalStore($literal));
+            self::assertFileDoesNotExist($literal.'/'.$name);
+            self::assertSame('other profile',file_get_contents($sibling.'/'.$name));
+        } finally {
+            foreach ([$literal,$sibling] as $dir) {
+                foreach (new \DirectoryIterator($dir) as $entry) {
+                    if (!$entry->isDot())unlink($entry->getPathname());
+                }
+                rmdir($dir);
+            }
+        }
     }
 
     public function test_interrupted_logout_and_abandoned_temps_are_cleaned_on_recovery(): void
