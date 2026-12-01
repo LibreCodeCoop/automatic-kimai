@@ -24,6 +24,12 @@ final class SyncEngine
 
     private array $telegramHistory=[];
 
+    public function run(bool $apply=false,bool $captureOnly=false,?DateTimeImmutable $now=null): array
+    {
+        return MonitoringJobLock::run($this->store,'analysis',
+            fn()=>$this->runLocked($apply,$captureOnly,$now));
+    }
+
     private function day(string $date,Profile $profile,DateTimeImmutable $clock): array
     {
         $lower=TimeMath::dayStart($date,$profile->zone);
@@ -270,12 +276,6 @@ final class SyncEngine
             $duration >= $profile->get('min_session_minutes')*60 &&
             $duration <= $profile->get('auto_max_session_hours')*3600 &&
             $window['uncovered_seconds'] <= $duration*$profile->get('auto_max_unknown_fraction');
-    }
-
-    public function run(bool $apply=false,bool $captureOnly=false,?DateTimeImmutable $now=null): array
-    {
-        return MonitoringJobLock::run($this->store,'analysis',
-            fn()=>$this->runLocked($apply,$captureOnly,$now));
     }
 
     private function runLocked(bool $apply,bool $captureOnly,?DateTimeImmutable $now): array
