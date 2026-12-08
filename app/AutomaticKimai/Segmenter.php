@@ -30,10 +30,8 @@ final class Segmenter
 
         if ($kind === 'chat' || !empty($event['chat_context'])) {
             $topics = $event['chat_context']['topic_hints'] ?? [];
-            foreach ($profile->get('work_topic_hints') as $expected) {
-                foreach (is_array($topics) ? $topics : [] as $topic) {
-                    if (is_string($topic) && stripos($topic,$expected) !== false) return 'work';
-                }
+            foreach (is_array($topics)?$topics:[] as $topic) {
+                if (WorkContextMatcher::approvedTopic($topic,$profile->get('work_topic_hints')))return 'work';
             }
             return 'chat';
         }

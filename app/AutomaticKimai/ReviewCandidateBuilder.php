@@ -23,30 +23,21 @@ final class ReviewCandidateBuilder
 
     /**
      * Candidate-only classification, configured by the user rather than by
-     * hard-coded organization or customer names. This intentionally differs
-     * from the automatic publication classifier.
+     * hard-coded organization or customer names. Share the publication
+     * classifier; legacy Talk fingerprints are review-only.
      */
     private static function candidateKind(array $event,Profile $profile): string
     {
-        if (($event['private']??false)===true)return 'private';
-        if (($event['idle_status_known']??null)===false)return 'other_or_unknown';
-        if (($event['afk']??false)===true)return 'afk_unresolved';
-        if (($event['url_kind']??null)==='github')return 'work_context_observed';
-        $hint=$event['messenger_hint']['client_hint']??null;
-        if (is_string($hint)&&in_array($hint,$profile->workEvidenceLabels(),true)) {
-            return 'work_context_observed';
-        }
-        if (!empty($event['talk_context']['room_fingerprint']))return 'work_context_observed';
-        if (($event['url_kind']??null)==='chat'||!empty($event['chat_context'])) {
-            foreach ($event['chat_context']['topic_hints']??[] as $topic) {
-                if (is_string($topic)&&in_array(mb_strtolower(trim($topic)),
-                    array_map('mb_strtolower',$profile->get('work_topic_hints')),true)) {
-                    return 'work_context_observed';
-                }
-            }
-            return 'chatgpt_unknown_purpose';
-        }
-        return 'other_or_unknown';
+        $kind=Segmenter::classify($event,$profile);
+        return match($kind) {
+            'private'=>'private',
+            'afk'=>'afk_unresolved',
+            'work'=>'work_context_observed',
+            'chat'=>'chatgpt_unknown_purpose',
+            default=>(($event['idle_status_known']??null)!==false&&
+                !empty($event['talk_context']['room_fingerprint']))?
+                'work_context_observed':'other_or_unknown',
+        };
     }
 
     public function build(string $day,array $events,array $calendar,
