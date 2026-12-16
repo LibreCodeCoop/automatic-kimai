@@ -36,7 +36,7 @@ final class SyncEngine
         return [$lower,$high];
     }
 
-    private function readEvidence(string $day): array
+    private function readEvidence(string $day,Profile $profile,array $sourceOpts): array
     {
         $data=$this->store->read('aw_sanitized_'.$day.'.json');
         if ($data===[])return [[], 'missing_activitywatch_file'];
@@ -48,10 +48,10 @@ final class SyncEngine
                 return [[], 'legacy_activitywatch_without_afk_coverage'];
             }
         }
-        return [$data['events'],null];
+        return [WorkContextMatcher::currentEvidence($data['events'],$profile,$sourceOpts),null];
     }
 
-    private function collect(Profile $profile,DateTimeImmutable $now,int $days): array
+    private function collect(Profile $profile,DateTimeImmutable $now,int $days,array $sourceOpts): array
     {
         $watch=$this->watcher??new ActivityWatchClient();
         $captured=[];
@@ -63,7 +63,7 @@ final class SyncEngine
                 [$events,$stats]=$watch->collect(
                     $start->setTimezone(new DateTimeZone('UTC')),
                     $end->setTimezone(new DateTimeZone('UTC')),
-                    $profile->get('work_domains'),
+                    $profile->get('work_domains'),$profile,$sourceOpts,
                 );
                 if (($stats['window_events']??0)<1 || ($stats['afk_events']??0)<1) {
                     $captured[$day]=['status'=>'insufficient_source','events'=>count($events)];
@@ -316,7 +316,7 @@ final class SyncEngine
             'result'=>'started','last_successful_utc'=>$previous['last_successful_utc']??null,
         ];
         try {
-            $status['collected']=$this->collect($profile,$clock,$lookback);
+            $status['collected']=$this->collect($profile,$clock,$lookback,$sourceOpts);
             if ($captureOnly) {
                 $status['result']='capture_only';
                 return $status;
@@ -348,7 +348,7 @@ final class SyncEngine
             }
             $remote=$api->timesheets($userId,$days,$profile->zone);
             return $this->store->withPublicationLock(function () use (
-                $settings,$apply,$profile,$creds,$userId,$api,$days,$sources,$clock,$remote,&$status
+                $settings,$apply,$profile,$creds,$userId,$api,$days,$sources,$sourceOpts,$clock,$remote,&$status
             ) {
                 // Setup or restore may have changed policy while network reads
                 // were running. Revalidate under the same lock as settings writes.
@@ -402,7 +402,7 @@ final class SyncEngine
                         ],$agentIntervals),
                     ];
                     foreach ($days as $day) {
-                        [$events,$warning]=$this->readEvidence($day);
+                        [$events,$warning]=$this->readEvidence($day,$profile,$sourceOpts);
                         $sessions=[];
                         if (!$warning) {
                             $reviewEvidenceByDay[$day]=$events;
@@ -503,7 +503,7 @@ final class SyncEngine
                         }
                         foreach ($autoDays as $day) {
                             if (!array_key_exists($day,$reviewEvidenceByDay)) {
-                                [$olderEvents,$olderWarning]=$this->readEvidence($day);
+                                [$olderEvents,$olderWarning]=$this->readEvidence($day,$profile,$sourceOpts);
                                 $reviewEvidenceByDay[$day]=$olderWarning?[]:$olderEvents;
                             }
                         }

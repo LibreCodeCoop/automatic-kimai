@@ -216,11 +216,16 @@ final class ActivityWatchClient
         return null;
     }
 
-    public function collect(DateTimeImmutable $start,DateTimeImmutable $end,array $domains=[]): array
+    public function collect(DateTimeImmutable $start,DateTimeImmutable $end,array $domains=[],
+                            ?Profile $profile=null,array $sources=[]): array
     {
         if (TimeMath::ts($start)>=TimeMath::ts($end)) {
             throw new InvalidArgumentException('ActivityWatch range must increase');
         }
+        $topics=$profile?->get('work_topic_hints')??[];
+        $telegramTitles=$profile!==null&&($sources['telegram']??false)?
+            WorkContextMatcher::telegramTitles($profile):[];
+        $telegramScope=$telegramTitles!==[]?WorkContextMatcher::telegramScope($profile):null;
         $source=$this->buckets();
         $data=['window'=>[],'afk'=>[],'web'=>[]];$counts=[];$browser=false;
         foreach ($source as $name=>$metadata) {
@@ -272,24 +277,31 @@ final class ActivityWatchClient
             $private=$web!==null && !empty($web[2]['incognito']??$web[2]['private']??false);
             [$safe,$kind]=$web!==null?self::safeUrl($web[2]['url']??'',$domains):['','none'];
             if ($inactive||$private){$safe='';$kind='none';}
-            $chat=null;
+            $chat=null;$messenger=null;
             if ($kind==='chat'&&!$inactive&&$known) {
                 $parts=parse_url((string)($web[2]['url']??''));
                 $path=is_array($parts)?($parts['path']??''):'';
                 $fingerprint=preg_match('#^/(?:c|chat)/([A-Za-z0-9-]{8,150})$#D',$path,$m) ?
                     substr(hash('sha256',$m[1]),0,20):null;
+                $appContext=str_ends_with($safe,'chatgpt.com')?'chatgpt':'claude_browser';
+                $enabled=$sources[$appContext==='chatgpt'?'chatgpt_browser':'claude_browser']??false;
                 $chat=[
-                    'app_context'=>str_ends_with($safe,'chatgpt.com')?'chatgpt':'claude_browser',
+                    'app_context'=>$appContext,
                     'conversation_fingerprint'=>$fingerprint,
-                    'topic_hints'=>[],'contains_message_text'=>false
+                    'topic_hints'=>$enabled?WorkContextMatcher::topics($web[2]['title']??null,$topics):[],
+                    'contains_message_text'=>false
                 ];
+            }
+            if (!$inactive&&$known&&!$private&&$telegramTitles!==[]) {
+                $messenger=WorkContextMatcher::telegram($app,$window[2]['title']??null,$telegramTitles);
+                if ($messenger!==null)$messenger['scope_digest']=$telegramScope;
             }
             $event=[
                 'start'=>TimeMath::iso($a),'end'=>TimeMath::iso($b),
                 'app'=>$app,'url_kind'=>$kind,'url'=>$safe,'afk'=>$inactive,
                 'idle_status_known'=>$known,'private'=>$private,
                 'source'=>'activitywatch','chat_context'=>$chat,
-                'messenger_hint'=>null,'afk_reading_hint'=>null,'talk_context'=>null,
+                'messenger_hint'=>$messenger,'afk_reading_hint'=>null,'talk_context'=>null,
             ];
             $last=count($out)-1;
             $merge=$last>=0&&$out[$last]['end']===$event['start'];
