@@ -15,8 +15,7 @@ final class SettingsSnapshot
     private const SOURCES=[
         'activitywatch','github','nextcloud_calendar','nextcloud_talk',
         'nextcloud_activity','nextcloud_mail','telegram_setup',
-        'chatgpt_browser','claude_browser','gemini_browser',
-        'claude_code','gemini_cli',
+        'chatgpt_browser','claude_browser',
     ];
     private const LOCAL_PROFILE=[
         'work_messenger_dialog_ids','work_messenger_group_titles',
@@ -116,7 +115,7 @@ final class SettingsSnapshot
         $sources=$store->sources();
         foreach (self::SOURCES as $key) {
             if (($sources[$key]??false)===true && !in_array($key,[
-                'activitywatch','chatgpt_browser','claude_browser','gemini_browser',
+                'activitywatch','chatgpt_browser','claude_browser',
             ],true))return true;
         }
         return false;

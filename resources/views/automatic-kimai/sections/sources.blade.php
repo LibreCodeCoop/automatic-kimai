@@ -46,7 +46,7 @@
 </div>
 <div class="source-option">
 <input type="checkbox" name="source_gemini_cli" id="source-gemini_cli" value="1" @checked($sources['gemini_cli'])>
-<div><label for="source-gemini_cli">Gemini CLI</label><p>Lê os registros locais de sessão do Gemini CLI com as mesmas restrições: somente horários de prompts e de execução do agente.</p></div>
+<div><label for="source-gemini_cli">Gemini CLI</label><p>Lê os registros locais de sessão do Gemini CLI com as mesmas restrições: somente horários de prompts e de execução do agente. Conversas de um único prompt (como <code>gemini -p</code> em scripts) são ignoradas.</p></div>
 </div>
 <p class="muted">Execução de agente nunca conta como hora trabalhada; períodos sobrepostos ficam para revisão humana.</p>
 @if($connectionVisibility['ai_assistants'])

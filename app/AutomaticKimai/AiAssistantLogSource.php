@@ -106,9 +106,13 @@ final class AiAssistantLogSource
             if ($home===null)throw new InvalidArgumentException('Pasta pessoal desconhecida');
             $value=$home.substr($value,1);
         }
-        $absolute=str_starts_with($value,'/')||preg_match('#^[A-Za-z]:[\\/]#',$value)===1;
+        // Windows paths may use either separator; compare in one form.
+        $value=str_replace('\\','/',$value);
+        $absolute=str_starts_with($value,'/')||preg_match('#^[A-Za-z]:/#',$value)===1;
         if (!$absolute)throw new InvalidArgumentException('Informe o caminho completo da pasta');
-        $value=rtrim(str_replace('\\','/',$value),'/');
+        $value=rtrim($value,'/');
+        if ($value==='')$value='/';
+        if (preg_match('#^[A-Za-z]:$#',$value)===1)$value.='/';
         if (!is_dir($value)||is_link($value))throw new InvalidArgumentException('Pasta não encontrada');
         return $value;
     }
@@ -145,7 +149,7 @@ final class AiAssistantLogSource
             'until'=>TimeMath::iso($until->setTimezone(new DateTimeZone('UTC'))),
             'human_prompts'=>[],'agent_runs'=>[],
             'sessions_interactive'=>0,'sessions_automated'=>0,
-            'files_scanned'=>0,'files_skipped'=>0,'truncated'=>false,
+            'files_scanned'=>0,'files_skipped'=>0,'truncated'=>false,'complete'=>true,
             'human_duration_verified'=>false,
             'privacy'=>'Timestamps and hashes only; no prompts, answers, tool data, paths or project names',
         ];
@@ -217,6 +221,8 @@ final class AiAssistantLogSource
         usort($prompts,static fn($x,$y)=>strcmp($x['utc'],$y['utc']));
         usort($runs,static fn($x,$y)=>strcmp($x['start'].$x['run_id'],$y['start'].$y['run_id']));
         if (count($prompts)>self::MAX_PROMPTS||count($runs)>self::MAX_RUNS)$base['truncated']=true;
+        // Unreadable or oversized logs mean some activity was not observed.
+        $base['complete']=!$base['truncated']&&$base['files_skipped']===0;
         $base['human_prompts']=array_slice($prompts,-self::MAX_PROMPTS);
         $base['agent_runs']=array_slice($runs,-self::MAX_RUNS);
         return array_replace($base,['status'=>'ok']);
@@ -240,21 +246,45 @@ final class AiAssistantLogSource
         return $out;
     }
 
+    /** Literal directory listing: a configured folder may contain glob characters. */
+    private static function entries(string $dir): array
+    {
+        if (!is_dir($dir)||is_link($dir))return [];
+        $names=@scandir($dir,SCANDIR_SORT_NONE);
+        if ($names===false)return [];
+        return array_values(array_filter($names,static fn($n)=>$n!=='.'&&$n!=='..'));
+    }
+
     private static function claudeFiles(string $root): array
     {
         // Top-level session logs only; subagent transcripts are automation.
-        $files=glob($root.'/*/*.jsonl',GLOB_NOSORT)?:[];
-        return array_values(array_filter($files,static fn($f)=>is_file($f)&&!is_link($f)));
+        $files=[];
+        foreach (self::entries($root) as $project) {
+            $dir=$root.'/'.$project;
+            if (is_link($dir)||!is_dir($dir))continue;
+            foreach (self::entries($dir) as $name) {
+                $file=$dir.'/'.$name;
+                if (str_ends_with($name,'.jsonl')&&is_file($file)&&!is_link($file))$files[]=$file;
+            }
+        }
+        return $files;
     }
 
     private static function geminiFiles(string $root): array
     {
         // Subagent chats are nested one level deeper and are not collected.
-        $files=array_merge(
-            glob($root.'/*/chats/session-*.jsonl',GLOB_NOSORT)?:[],
-            glob($root.'/*/chats/session-*.json',GLOB_NOSORT)?:[],
-        );
-        return array_values(array_filter($files,static fn($f)=>is_file($f)&&!is_link($f)));
+        $files=[];
+        foreach (self::entries($root) as $project) {
+            $dir=$root.'/'.$project.'/chats';
+            if (is_link($root.'/'.$project)||is_link($dir)||!is_dir($dir))continue;
+            foreach (self::entries($dir) as $name) {
+                $file=$dir.'/'.$name;
+                if (str_starts_with($name,'session-')&&
+                    (str_ends_with($name,'.jsonl')||str_ends_with($name,'.json'))&&
+                    is_file($file)&&!is_link($file))$files[]=$file;
+            }
+        }
+        return $files;
     }
 
     /** @return iterable<array> decoded JSON objects, one per line */
@@ -267,9 +297,9 @@ final class AiAssistantLogSource
         try {
             while (($line=fgets($handle,self::MAX_LINE_BYTES))!==false) {
                 if (!str_ends_with($line,"\n")&&!feof($handle)) {
-                    // Oversized record: skip the rest of it.
-                    while (($rest=fgets($handle,self::MAX_LINE_BYTES))!==false&&!str_ends_with($rest,"\n"));
-                    continue;
+                    // An oversized record cannot be inspected: the file is
+                    // reported as skipped so the collection is not complete.
+                    throw new \RuntimeException('Log record too large');
                 }
                 $row=json_decode($line,true);
                 if (is_array($row))yield $row;
@@ -407,9 +437,12 @@ final class AiAssistantLogSource
         }
         $session=is_string($session)&&$session!==''?$session:basename($file);
         $project=is_string($project)&&$project!==''?substr(hash('sha256',$project),0,18):null;
-        // Gemini CLI does not record whether a prompt came from a terminal or
-        // from a script; a session with user prompts is treated as interactive.
+        // Gemini CLI does not record whether a prompt was typed or scripted.
+        // A scripted run (`gemini -p`, pipelines) is a single-prompt session,
+        // so only a conversation with two or more prompts counts as
+        // interactive. A one-prompt interactive session is also left out:
+        // ambiguous evidence is never presented as the worker's action.
         return ['session'=>$session,'project'=>$project,'prompts'=>$prompts,
-            'activity'=>$activity,'interactive'=>$prompts!==[]];
+            'activity'=>$activity,'interactive'=>count(array_unique($prompts))>=2];
     }
 }

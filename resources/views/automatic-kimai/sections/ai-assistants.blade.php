@@ -14,7 +14,7 @@ $aiTools=[
     ],
 ];
 $aiStatusLabels=[
-    'ok'=>'Leitura concluída','partial'=>'Leitura parcial (limite de arquivos atingido)',
+    'ok'=>'Leitura concluída','partial'=>'Leitura incompleta (arquivos ilegíveis ou limite atingido); publicações automáticas ficam em revisão',
     'not_found'=>'Pasta de registros não encontrada','unavailable'=>'Falha na leitura',
 ];
 @endphp
@@ -22,7 +22,7 @@ $aiStatusLabels=[
 <h2>Assistentes de IA neste computador</h2>
 <p class="muted">O Automatic Kimai lê os registros de sessão que o Claude Code e o Gemini CLI já gravam neste computador. Somente horários são guardados: o momento de cada prompt digitado por você e os períodos em que o agente executou. Prompts, respostas, arquivos e nomes de projetos não são copiados.</p>
 <div class="notice" role="note">
-<strong>Como isso entra na conciliação.</strong> Um prompt digitado é indício de que você estava trabalhando naquele horário, como uma mensagem enviada. O tempo de execução do agente nunca conta como hora trabalhada; períodos que coincidem com ele ficam para a sua revisão. Sessões automatizadas (SDK, pipelines, subagentes) são ignoradas.
+<strong>Como isso entra na conciliação.</strong> Um prompt digitado é indício de que você estava trabalhando naquele horário, como uma mensagem enviada. O tempo de execução do agente nunca conta como hora trabalhada; períodos que coincidem com ele ficam para a sua revisão. Sessões automatizadas (SDK, pipelines, subagentes) são ignoradas. No Gemini CLI, que não indica se o prompt foi digitado ou enviado por script, só contam conversas com dois ou mais prompts.
 </div>
 </section>
 @foreach($aiTools as $key=>$tool)

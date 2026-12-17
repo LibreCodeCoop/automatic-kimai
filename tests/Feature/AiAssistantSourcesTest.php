@@ -138,8 +138,27 @@ final class AiAssistantSourcesTest extends TestCase
         $message=session('ok');
         self::assertStringContainsString('1 prompt(s) digitado(s), 1 período(s) de execução',$message);
         self::assertStringNotContainsString('segredo',$message);
+        // A configured folder without Gemini logs: never the developer's own.
+        mkdir($this->dir.'/gemini-config',0700,true);
+        $this->local->write(AiAssistantLogSource::SETTINGS_FILE,[
+            'claude_code_dir'=>$config,'gemini_cli_dir'=>$this->dir.'/gemini-config',
+        ]);
         $this->post('http://localhost/ai-assistants/check',['tool'=>'gemini_cli'])
             ->assertSessionHasErrors('ai_assistants');
+    }
+
+    public function test_partially_read_logs_are_reported_as_partial(): void
+    {
+        $big=$this->dir.'/claude/-home-worker-project/big.jsonl';
+        file_put_contents($big,'{"type":"user","pad":"'.str_repeat('x',17*1024*1024)."\"}\n");
+        touch($big,strtotime('2026-11-14T13:05:00Z'));
+        $this->local->setSources(['claude_code'=>true]);
+        $external=new ReflectionMethod(SyncEngine::class,'external');
+        $statuses=$external->invoke($this->engine(),self::profile(),[],
+            new DateTimeImmutable('2026-11-14T12:00:00-03:00'),null,
+            new DateTimeImmutable('2026-11-14T00:00:00-03:00'));
+        self::assertSame('partial',$statuses['claude_code']['status']);
+        self::assertSame(1,$statuses['claude_code']['files_skipped']);
     }
 
     public function test_sources_page_offers_claude_and_gemini(): void

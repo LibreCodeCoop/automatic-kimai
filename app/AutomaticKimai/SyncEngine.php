@@ -190,7 +190,8 @@ final class SyncEngine
                     $this->store->write($tool.'_context.json',$result);
                 }
                 $sources[$tool]=[
-                    'status'=>$result['status']==='ok'&&$result['truncated']?'partial':$result['status'],
+                    'status'=>$result['status']==='ok'&&!$result['complete']?'partial':$result['status'],
+                    'files_skipped'=>$result['files_skipped'],
                     'human_prompts'=>count($result['human_prompts']),
                     'agent_runs'=>count($result['agent_runs']),
                     'sessions_interactive'=>$result['sessions_interactive'],
@@ -423,6 +424,15 @@ final class SyncEngine
                     // explicit markers: never human work, only a reason for a
                     // human to attribute the overlapping window.
                     $assistantConnected=false;
+                    // An enabled assistant whose logs were only partly read
+                    // may hide an execution period: nothing is published
+                    // automatically until a complete read rules it out.
+                    $assistantIncomplete=false;
+                    foreach (AiAssistantLogSource::TOOLS as $tool) {
+                        if (in_array($sources[$tool]['status']??'',['partial','unavailable'],true)) {
+                            $assistantIncomplete=true;
+                        }
+                    }
                     foreach (AiAssistantLogSource::TOOLS as $tool) {
                         if (!in_array($sources[$tool]['status']??'',['ok','partial'],true))continue;
                         $assistantConnected=true;
@@ -469,6 +479,9 @@ final class SyncEngine
                                     if ($overlap>=60) {
                                         $decision['action']='review';
                                         $decision['reason']='agent_execution_overlap_needs_human_attribution';
+                                    } elseif ($assistantIncomplete) {
+                                        $decision['action']='review';
+                                        $decision['reason']='agent_telemetry_incomplete';
                                     } elseif (!self::minimumEvidence($window,$profile)) {
                                         $decision['action']='review';
                                         $decision['reason']='insufficient_independent_desktop_evidence';

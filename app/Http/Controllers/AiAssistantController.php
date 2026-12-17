@@ -68,10 +68,16 @@ final class AiAssistantController extends Controller
                 return back()->withErrors(['ai_assistants'=>
                     self::NAMES[$tool].': pasta de registros não encontrada neste computador.']);
             }
-            return back()->with('ok',sprintf(
-                '%s, últimas 24 h: %d prompt(s) digitado(s), %d período(s) de execução do agente, %d sessão(ões) interativa(s) e %d automatizada(s) ignorada(s).',
-                self::NAMES[$tool],count($result['human_prompts']),count($result['agent_runs']),
-                $result['sessions_interactive'],$result['sessions_automated']));
+            $message=sprintf(
+                '%s, últimas 24 h: %s%d prompt(s) digitado(s), %d período(s) de execução do agente, %d sessão(ões) interativa(s) e %d automatizada(s) ignorada(s).',
+                self::NAMES[$tool],$result['truncated']?'pelo menos ':'',
+                count($result['human_prompts']),count($result['agent_runs']),
+                $result['sessions_interactive'],$result['sessions_automated']);
+            if (!$result['complete']) {
+                $message.=sprintf(' Leitura incompleta: %d arquivo(s) não puderam ser lidos%s; publicações automáticas ficam em revisão até uma leitura completa.',
+                    $result['files_skipped'],$result['truncated']?' e o limite de registros foi atingido':'');
+            }
+            return back()->with('ok',$message);
         } catch (Throwable) {
             return back()->withErrors(['ai_assistants'=>
                 self::NAMES[$tool].': não foi possível ler os registros locais.']);
