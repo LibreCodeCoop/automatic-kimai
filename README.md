@@ -26,7 +26,9 @@ jornada no fim do dia.
 
 <text>ActivityWatch</text> para atividade e inatividade local; <text>Nextcloud</text>
 para agenda e colaboração; <text>GitHub</text> para contexto de desenvolvimento;
-e <text>Telegram</text> para grupos explicitamente autorizados. A conexão com
+<text>Telegram</text> para grupos explicitamente autorizados; e
+<text>Claude Code</text> e <text>Gemini CLI</text> para horários de uso desses
+assistentes no próprio computador, sem copiar conversas. A conexão com
 o Kimai mantém seus clientes, projetos e atividades disponíveis para conciliação.
 
 O Automatic Kimai não pressupõe uma empresa ou instância específica. Cada

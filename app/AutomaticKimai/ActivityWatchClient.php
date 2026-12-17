@@ -177,6 +177,7 @@ final class ActivityWatchClient
         $host=strtolower((string)$parts['host']);
         if (in_array($host,['chatgpt.com','chat.openai.com'],true))return ['https://chatgpt.com','chat'];
         if (in_array($host,['claude.ai','www.claude.ai'],true))return ['https://claude.ai','chat'];
+        if ($host==='gemini.google.com')return ['https://gemini.google.com','chat'];
         if (in_array($host,['slides.com','www.slides.com'],true))return ['https://slides.com','work_site'];
         if (in_array($host,$domains,true))return ['https://'.$host,'work_site'];
         if ($host==='github.com') {
@@ -281,10 +282,14 @@ final class ActivityWatchClient
             if ($kind==='chat'&&!$inactive&&$known) {
                 $parts=parse_url((string)($web[2]['url']??''));
                 $path=is_array($parts)?($parts['path']??''):'';
-                $fingerprint=preg_match('#^/(?:c|chat)/([A-Za-z0-9-]{8,150})$#D',$path,$m) ?
+                $fingerprint=preg_match('#^/(?:c|chat|app)/([A-Za-z0-9-]{8,150})$#D',$path,$m) ?
                     substr(hash('sha256',$m[1]),0,20):null;
-                $appContext=str_ends_with($safe,'chatgpt.com')?'chatgpt':'claude_browser';
-                $enabled=$sources[$appContext==='chatgpt'?'chatgpt_browser':'claude_browser']??false;
+                $appContext=match(true) {
+                    str_ends_with($safe,'chatgpt.com')=>'chatgpt',
+                    str_ends_with($safe,'gemini.google.com')=>'gemini_browser',
+                    default=>'claude_browser',
+                };
+                $enabled=$sources[$appContext==='chatgpt'?'chatgpt_browser':$appContext]??false;
                 $chat=[
                     'app_context'=>$appContext,
                     'conversation_fingerprint'=>$fingerprint,

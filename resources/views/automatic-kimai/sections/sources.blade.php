@@ -33,6 +33,22 @@
 <input type="checkbox" name="source_claude_browser" id="source-claude_browser" value="1" @checked($sources['claude_browser'])>
 <div><label for="source-claude_browser">Claude no navegador</label><p>Categoria da aba aberta, sem coletar o conteúdo da conversa.</p></div>
 </div>
+<div class="source-option">
+<input type="checkbox" name="source_gemini_browser" id="source-gemini_browser" value="1" @checked($sources['gemini_browser'])>
+<div><label for="source-gemini_browser">Gemini no navegador</label><p>Categoria da aba aberta, sem coletar o conteúdo da conversa.</p></div>
+</div>
+</div>
+<div class="source-category">
+<h3>Assistentes de IA neste computador</h3>
+<div class="source-option">
+<input type="checkbox" name="source_claude_code" id="source-claude_code" value="1" @checked($sources['claude_code'])>
+<div><label for="source-claude_code">Claude Code</label><p>Lê os registros locais de sessão do Claude Code (terminal, IDE e app desktop) e guarda apenas os horários dos prompts digitados e dos períodos em que o agente executou. Não copia prompts, respostas, arquivos ou nomes de projetos. Sessões automatizadas (SDK, pipelines, subagentes) são ignoradas.</p></div>
+</div>
+<div class="source-option">
+<input type="checkbox" name="source_gemini_cli" id="source-gemini_cli" value="1" @checked($sources['gemini_cli'])>
+<div><label for="source-gemini_cli">Gemini CLI</label><p>Lê os registros locais de sessão do Gemini CLI com as mesmas restrições: somente horários de prompts e de execução do agente.</p></div>
+</div>
+<p class="muted">Execução de agente nunca conta como hora trabalhada; períodos sobrepostos ficam para revisão humana.</p>
 </div>
 <div class="source-category">
 <h3>Nextcloud</h3>

@@ -70,7 +70,7 @@ try {
         $store->setSources([
             'activitywatch'=>true,'github'=>false,'nextcloud_calendar'=>false,
             'nextcloud_talk'=>false,'telegram'=>false,
-            'chatgpt_browser'=>true,'claude_browser'=>true,
+            'chatgpt_browser'=>true,'claude_browser'=>true,'gemini_browser'=>true,
         ]);
     });
     echo "PHP_SHADOW_READY profile_verified=true remote_writes_allowed=false\n";

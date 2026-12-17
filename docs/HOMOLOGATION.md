@@ -23,7 +23,8 @@ This plan applies to **any user, organization, Kimai instance or operating syste
 - Personal or declined calendar event: no automatic claim of presence; schedule-only alerts can be reviewed.
 - A scheduled work event with no timesheet in a day that contains other entries: report uncovered intervals without inventing hours.
 - Work away from the computer: explicit worker declaration, pauses and date bounds must be checked; time from a schedule is labeled estimated.
-- ChatGPT or Claude browser tab with no independent evidence: remains review-only.
+- ChatGPT, Claude or Gemini browser tab with no independent evidence: remains review-only.
+- Claude Code or Gemini CLI agent execution overlapping a window by 60 s or more: remains review-only (`agent_execution_overlap_needs_human_attribution`); typed prompts are only gap-review anchors.
 - No ActivityWatch data: do not erase valid prior snapshot or publish fabricated entries.
 - Remote time entry edited in Kimai: fail safely rather than overwriting another person's change.
 - Credentials stored via OS keyring where supported; no secrets in publication artifacts.
