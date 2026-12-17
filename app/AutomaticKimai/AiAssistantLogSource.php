@@ -62,12 +62,72 @@ final class AiAssistantLogSource
         return $home===null?null:rtrim($home,'/\\').'/.gemini/tmp';
     }
 
+    /** Local-only settings file: folders differ between computers. */
+    public const SETTINGS_FILE='ai_assistants.json';
+    public const SETTINGS_KEYS=['claude_code'=>'claude_code_dir','gemini_cli'=>'gemini_cli_dir'];
+
+    /** Honors a folder chosen on the settings screen, else each tool's default. */
+    public static function fromSettings(array $settings): self
+    {
+        $roots=self::roots($settings);
+        return new self($roots['claude_code']['logs'],$roots['gemini_cli']['logs']);
+    }
+
+    /**
+     * The configuration folder of each tool (~/.claude, ~/.gemini) and the
+     * log folder read inside it, as shown on the settings screen.
+     */
+    public static function roots(array $settings): array
+    {
+        $out=[];
+        foreach (self::SETTINGS_KEYS as $tool=>$key) {
+            $custom=is_string($settings[$key]??null)&&$settings[$key]!==''?$settings[$key]:null;
+            if ($custom!==null) {
+                $logs=$custom.($tool==='claude_code'?'/projects':'/tmp');
+            } else {
+                $logs=$tool==='claude_code'?self::defaultClaudeRoot():self::defaultGeminiRoot();
+            }
+            $out[$tool]=[
+                'custom'=>$custom,'logs'=>$logs,
+                'found'=>$logs!==null&&is_dir($logs)&&!is_link($logs)&&is_readable($logs),
+            ];
+        }
+        return $out;
+    }
+
+    /** Validates a folder typed by the worker; empty restores the default. */
+    public static function normalizeDirectory(string $value): ?string
+    {
+        $value=trim($value);
+        if ($value==='')return null;
+        if (strlen($value)>1024||str_contains($value,"\0"))throw new InvalidArgumentException('Pasta inválida');
+        if ($value==='~'||str_starts_with($value,'~/')||str_starts_with($value,'~\\')) {
+            $home=self::home();
+            if ($home===null)throw new InvalidArgumentException('Pasta pessoal desconhecida');
+            $value=$home.substr($value,1);
+        }
+        $absolute=str_starts_with($value,'/')||preg_match('#^[A-Za-z]:[\\/]#',$value)===1;
+        if (!$absolute)throw new InvalidArgumentException('Informe o caminho completo da pasta');
+        $value=rtrim(str_replace('\\','/',$value),'/');
+        if (!is_dir($value)||is_link($value))throw new InvalidArgumentException('Pasta não encontrada');
+        return $value;
+    }
+
     private static function home(): ?string
     {
         foreach (['HOME','USERPROFILE'] as $name) {
             $value=getenv($name);
+            if (!is_string($value)||$value==='')$value=$_SERVER[$name]??null;
             if (is_string($value)&&$value!=='')return rtrim($value,'/\\');
         }
+        // Desktop and development servers may start PHP with a reduced
+        // environment; fall back to the account database / Windows profile.
+        if (function_exists('posix_getpwuid')&&function_exists('posix_geteuid')) {
+            $entry=posix_getpwuid(posix_geteuid());
+            if (is_array($entry)&&is_string($entry['dir']??null)&&$entry['dir']!=='')return rtrim($entry['dir'],'/');
+        }
+        $drive=getenv('HOMEDRIVE');$path=getenv('HOMEPATH');
+        if (is_string($drive)&&is_string($path)&&$drive!==''&&$path!=='')return rtrim($drive.$path,'/\\');
         return null;
     }
 

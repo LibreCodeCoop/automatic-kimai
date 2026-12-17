@@ -49,6 +49,10 @@
 <div><label for="source-gemini_cli">Gemini CLI</label><p>Lê os registros locais de sessão do Gemini CLI com as mesmas restrições: somente horários de prompts e de execução do agente.</p></div>
 </div>
 <p class="muted">Execução de agente nunca conta como hora trabalhada; períodos sobrepostos ficam para revisão humana.</p>
+@if($connectionVisibility['ai_assistants'])
+<p class="source-connection">@include('automatic-kimai.components.icon',['name'=>'bot'])
+<a href="{{route('kimai.home',['view'=>'ai_assistants'])}}">Ver pastas e última leitura dos assistentes</a></p>
+@endif
 </div>
 <div class="source-category">
 <h3>Nextcloud</h3>

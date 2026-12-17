@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\AutomaticKimai\AiAssistantLogSource;
 use App\AutomaticKimai\ActivityWatchClient;
 use App\AutomaticKimai\KimaiClient;
 use App\AutomaticKimai\WeeklyCalendar;
@@ -54,6 +55,7 @@ final class AutomaticKimaiController extends Controller
             'nextcloud'=>'Nextcloud',
             'telegram'=>'Telegram',
             'github'=>'GitHub',
+            'ai_assistants'=>'Assistentes de IA',
         ];
         $hints=[
             'overview'=>'Acompanhe seu monitoramento e veja o que precisa de atenção.',
@@ -67,6 +69,7 @@ final class AutomaticKimaiController extends Controller
             'nextcloud'=>'Autorize o acesso no navegador sem usar sua senha principal.',
             'telegram'=>'Escolha as conversas profissionais que deseja autorizar.',
             'github'=>'Metadados de atividades técnicas, sem presumir horas.',
+            'ai_assistants'=>'Horários de uso do Claude Code e do Gemini CLI neste computador, sem copiar conversas.',
         ];
         if (!array_key_exists($view,$titles))$view='overview';
         $sources=$this->store->sources();
@@ -78,6 +81,7 @@ final class AutomaticKimaiController extends Controller
             // Requesting setup does NOT start Telegram collection. Its
             // authenticated scanner requires an independent authorization.
             'telegram'=>$sources['telegram_setup']||$sources['telegram'],
+            'ai_assistants'=>$sources['claude_code']||$sources['gemini_cli'],
         ];
         $hiddenConnection=null;
         if (array_key_exists($view,$connectionVisibility) && !$connectionVisibility[$view] && $view!=='nextcloud') {
@@ -166,6 +170,12 @@ final class AutomaticKimaiController extends Controller
             'lastAnalysis'=>$lastAnalysis,
             'pageTitles'=>$titles,
             'pageHints'=>$hints,
+            'aiAssistants'=>$view==='ai_assistants'?AiAssistantLogSource::roots(
+                $this->store->read(AiAssistantLogSource::SETTINGS_FILE)):[],
+            'aiAssistantContexts'=>$view==='ai_assistants'?[
+                'claude_code'=>$this->store->read('claude_code_context.json'),
+                'gemini_cli'=>$this->store->read('gemini_cli_context.json'),
+            ]:[],
             'desktopNextcloudServers'=>$view==='nextcloud'?NextcloudDesktopDiscovery::discover():[],
             'profile'=>$this->store->profile(),
             'creds'=>$this->store->credentials(),

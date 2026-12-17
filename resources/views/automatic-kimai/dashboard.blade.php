@@ -102,6 +102,9 @@ try {
 @if($view==='github')
 @include('automatic-kimai.sections.github')
 @endif
+@if($view==='ai_assistants')
+@include('automatic-kimai.sections.ai-assistants')
+@endif
 <div id="page-loading-overlay" class="page-loading-overlay" hidden aria-live="polite" aria-busy="true" role="status">
   <div class="page-loading-card">
     <span class="page-loading-spinner" aria-hidden="true"></span>

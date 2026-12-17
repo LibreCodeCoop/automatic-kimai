@@ -88,6 +88,60 @@ final class AiAssistantSourcesTest extends TestCase
             'An unavailable collection must not reuse a previous snapshot');
     }
 
+    public function test_settings_screen_shows_folders_and_saves_a_custom_folder(): void
+    {
+        $this->get('http://localhost/?view=ai_assistants')->assertOk()
+            ->assertSee('Assistentes de IA não está habilitado.',false);
+        $this->local->setSources(['claude_code'=>true]);
+        $this->get('http://localhost/?view=integrations')->assertOk()
+            ->assertSee('Claude Code e Gemini CLI neste computador');
+        $page=$this->get('http://localhost/?view=ai_assistants')->assertOk();
+        $page->assertSee('Assistentes de IA neste computador');
+        $page->assertSee('Pasta de registros');
+        $page->assertSee('Fonte desativada.');
+
+        $config=$this->dir.'/claude-config';
+        mkdir($config.'/projects',0700,true);
+        $this->post('http://localhost/ai-assistants/folder',['tool'=>'claude_code','folder'=>$config])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        self::assertSame(['claude_code_dir'=>$config],
+            $this->local->read(AiAssistantLogSource::SETTINGS_FILE));
+        $this->get('http://localhost/?view=ai_assistants')->assertOk()
+            ->assertSee($config.'/projects')->assertSee('(pasta personalizada)');
+        $roots=AiAssistantLogSource::roots($this->local->read(AiAssistantLogSource::SETTINGS_FILE));
+        self::assertTrue($roots['claude_code']['found']);
+
+        $this->post('http://localhost/ai-assistants/folder',['tool'=>'claude_code','folder'=>'relative/dir'])
+            ->assertSessionHasErrors('ai_assistants');
+        $this->post('http://localhost/ai-assistants/folder',['tool'=>'claude_code','folder'=>$this->dir.'/missing'])
+            ->assertSessionHasErrors('ai_assistants');
+        $this->post('http://localhost/ai-assistants/folder',['tool'=>'other','folder'=>''])->assertStatus(422);
+        $this->post('http://localhost/ai-assistants/folder',['tool'=>'claude_code','folder'=>''])
+            ->assertSessionHasNoErrors();
+        self::assertSame([],$this->local->read(AiAssistantLogSource::SETTINGS_FILE));
+    }
+
+    public function test_check_reads_logs_and_reports_counts_only(): void
+    {
+        $config=$this->dir.'/claude-config';
+        mkdir($config.'/projects/-p',0700,true);
+        $now=time();
+        file_put_contents($config.'/projects/-p/s.jsonl',implode("\n",[
+            json_encode(['type'=>'user','timestamp'=>gmdate('Y-m-d\TH:i:s\Z',$now-600),'sessionId'=>'x',
+                'turnOrigin'=>'human','message'=>['content'=>'segredo']]),
+            json_encode(['type'=>'assistant','timestamp'=>gmdate('Y-m-d\TH:i:s\Z',$now-480),'sessionId'=>'x',
+                'message'=>['content'=>'segredo']]),
+        ])."\n");
+        $this->local->write(AiAssistantLogSource::SETTINGS_FILE,['claude_code_dir'=>$config]);
+        $response=$this->post('http://localhost/ai-assistants/check',['tool'=>'claude_code']);
+        $response->assertSessionHas('ok');
+        $message=session('ok');
+        self::assertStringContainsString('1 prompt(s) digitado(s), 1 período(s) de execução',$message);
+        self::assertStringNotContainsString('segredo',$message);
+        $this->post('http://localhost/ai-assistants/check',['tool'=>'gemini_cli'])
+            ->assertSessionHasErrors('ai_assistants');
+    }
+
     public function test_sources_page_offers_claude_and_gemini(): void
     {
         $response=$this->get('http://localhost/?view=sources')->assertOk();

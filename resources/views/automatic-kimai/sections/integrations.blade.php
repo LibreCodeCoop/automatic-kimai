@@ -23,6 +23,13 @@
 @include('automatic-kimai.components.icon',['name'=>'chevron-right','class'=>'hub-arrow'])
 </a>
 @endif
+@if($connectionVisibility['ai_assistants'])
+<a class="hub-card" href="{{ route('kimai.home',['view'=>'ai_assistants']) }}">
+<div class="hub-icon">@include('automatic-kimai.components.icon',['name'=>'bot'])</div>
+<div><h3>Assistentes de IA</h3><p>Claude Code e Gemini CLI neste computador</p><small>{{ collect(['claude_code'=>'Claude Code','gemini_cli'=>'Gemini CLI'])->filter(fn($n,$k)=>$sources[$k])->implode(' e ') }}</small></div>
+@include('automatic-kimai.components.icon',['name'=>'chevron-right','class'=>'hub-arrow'])
+</a>
+@endif
 </div>
 <p class="muted">Quer ocultar ou ativar outra conexão? <a href="{{ route('kimai.home',['view'=>'sources']) }}">Editar fontes de dados</a>.</p>
 </section>

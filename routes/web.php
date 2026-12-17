@@ -5,6 +5,7 @@ use App\Http\Controllers\ReviewDecisionController;
 use App\Http\Controllers\TelegramController;
 use App\Http\Controllers\NextcloudLoginController;
 use App\Http\Controllers\GitHubAccountController;
+use App\Http\Controllers\AiAssistantController;
 use App\Http\Controllers\SettingsSyncController;
 use App\Http\Controllers\OfficialReleaseController;
 use Illuminate\Support\Facades\Route;
@@ -78,3 +79,5 @@ Route::post('/settings-sync/disable',[SettingsSyncController::class,'disable'])
 // The GitHub destination is fixed server-side; never accepts URLs or tokens.
 Route::get('/updates/latest',[OfficialReleaseController::class,'latest'])
     ->middleware('throttle:6,1')->name('kimai.updates.latest');
+Route::post('/ai-assistants/folder',[AiAssistantController::class,'folder'])->middleware('throttle:20,1')->name('kimai.ai-assistants.folder');
+Route::post('/ai-assistants/check',[AiAssistantController::class,'check'])->middleware('throttle:10,1')->name('kimai.ai-assistants.check');

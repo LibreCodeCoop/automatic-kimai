@@ -180,7 +180,8 @@ final class SyncEngine
         if ($enabled['telegram']) {
             [$sources['telegram']]=$this->telegramContext($profile,$now);
         }
-        $assistants=$this->assistants??new AiAssistantLogSource();
+        $assistants=$this->assistants??
+            AiAssistantLogSource::fromSettings($this->store->read(AiAssistantLogSource::SETTINGS_FILE));
         foreach (AiAssistantLogSource::TOOLS as $tool) {
             if (!($enabled[$tool]??false))continue;
             try {
