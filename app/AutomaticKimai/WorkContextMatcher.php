@@ -80,6 +80,7 @@ final class WorkContextMatcher
                 $source=match($chat['app_context']??null) {
                     'chatgpt'=>'chatgpt_browser',
                     'claude_browser'=>'claude_browser',
+                    'gemini_browser'=>'gemini_browser',
                     default=>null,
                 };
                 if ($source===null||!($sources[$source]??false)) {

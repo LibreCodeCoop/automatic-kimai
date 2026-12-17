@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- New optional sources **Claude Code** and **Gemini CLI** (disabled by
+  default): read the assistants' local session logs and keep only the times
+  of typed prompts and of agent execution. Prompts act as review anchors for
+  observed gaps; agent execution never counts as human work and sends
+  overlapping windows to human review. Automated sessions are ignored.
+- ActivityWatch now recognizes **Gemini in the browser**
+  (`gemini.google.com`) as an AI chat category, like ChatGPT and Claude.
+
 ## 0.4.1 — Assisted desktop updates (November 2026)
 
 - Check official stable GitHub releases at startup and periodically in the

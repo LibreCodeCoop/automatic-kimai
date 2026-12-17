@@ -34,6 +34,9 @@
 @if($connectionVisibility['github'])
 <a href="{{route('kimai.home',['view'=>'github'])}}" aria-label="GitHub" title="GitHub" class="nav-item @if($view==='github') is-current @endif" @if($view==='github') aria-current="page" @endif>@include('automatic-kimai.components.brand-icon',['name'=>'github'])<span class="nav-label">GitHub</span></a>
 @endif
+@if($connectionVisibility['ai_assistants'])
+<a href="{{route('kimai.home',['view'=>'ai_assistants'])}}" aria-label="Assistentes de IA" title="Assistentes de IA" class="nav-item @if($view==='ai_assistants') is-current @endif" @if($view==='ai_assistants') aria-current="page" @endif>@include('automatic-kimai.components.icon',['name'=>'bot'])<span class="nav-label">Assistentes de IA</span></a>
+@endif
 </div>
 </div>
 @endif

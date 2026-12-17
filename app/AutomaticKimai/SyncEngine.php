@@ -20,6 +20,7 @@ final class SyncEngine
         private readonly ?ActivityWatchClient $watcher=null,
         private readonly ?HttpTransport $providers=null,
         private readonly ?KimaiClient $kimai=null,
+        private readonly ?AiAssistantLogSource $assistants=null,
     ) {}
 
     public function run(bool $apply=false,bool $captureOnly=false,?DateTimeImmutable $now=null): array
@@ -87,7 +88,8 @@ final class SyncEngine
         return $captured;
     }
 
-    private function external(Profile $profile,array $creds,DateTimeImmutable $now,?array $enabled=null): array
+    private function external(Profile $profile,array $creds,DateTimeImmutable $now,?array $enabled=null,
+                              ?DateTimeImmutable $since=null): array
     {
         $enabled??=$this->store->sources();
         $http=$this->providers??new HttpTransport();
@@ -178,8 +180,29 @@ final class SyncEngine
         if ($enabled['telegram']) {
             [$sources['telegram']]=$this->telegramContext($profile,$now);
         }
-        foreach (['chatgpt_browser','claude_browser'] as $name) {
-            if ($enabled[$name])$sources[$name]='ActivityWatch browser metadata only';
+        $assistants=$this->assistants??
+            AiAssistantLogSource::fromSettings($this->store->read(AiAssistantLogSource::SETTINGS_FILE));
+        foreach (AiAssistantLogSource::TOOLS as $tool) {
+            if (!($enabled[$tool]??false))continue;
+            try {
+                $result=$assistants->collect($tool,$since??$now->modify('-7 days'),$now);
+                if ($result['status']==='ok') {
+                    $this->store->write($tool.'_context.json',$result);
+                }
+                $sources[$tool]=[
+                    'status'=>$result['status']==='ok'&&!$result['complete']?'partial':$result['status'],
+                    'files_skipped'=>$result['files_skipped'],
+                    'human_prompts'=>count($result['human_prompts']),
+                    'agent_runs'=>count($result['agent_runs']),
+                    'sessions_interactive'=>$result['sessions_interactive'],
+                    'sessions_automated'=>$result['sessions_automated'],
+                ];
+            } catch(Throwable) {
+                $sources[$tool]=['status'=>'unavailable','human_prompts'=>0,'agent_runs'=>0];
+            }
+        }
+        foreach (['chatgpt_browser','claude_browser','gemini_browser'] as $name) {
+            if ($enabled[$name]??false)$sources[$name]='ActivityWatch browser metadata only';
         }
         return $sources;
     }
@@ -267,6 +290,16 @@ final class SyncEngine
                 catch(Throwable){}
             }
         }
+        // A prompt typed to a local AI assistant is the worker's own action,
+        // but like any message it does not attest how long they worked.
+        foreach (AiAssistantLogSource::TOOLS as $tool) {
+            if (!in_array($providerStatuses[$tool]['status']??'',['ok','partial'],true))continue;
+            $context=$this->store->read($tool.'_context.json');
+            foreach (array_slice($context['human_prompts']??[],-5000) as $item) {
+                try {$actions[]=TimeMath::parse((string)$item['utc'],$profile->zone);}
+                catch(Throwable){}
+            }
+        }
         $github=(($providerStatuses['github']['status']??'')==='ok')?
             $this->store->read('github_context.json'):[];
         foreach (array_slice($github['events']??[],0,1000) as $event) {
@@ -328,7 +361,8 @@ final class SyncEngine
             if (empty($creds['KIMAI_BASE_URL'])||empty($creds['KIMAI_API_TOKEN'])) {
                 throw new RuntimeException('Kimai URL or individual API token missing');
             }
-            $sources=$this->external($profile,$creds,$clock,$sourceOpts);
+            $sources=$this->external($profile,$creds,$clock,$sourceOpts,
+                TimeMath::dayStart($clock->modify('-'.($lookback-1).' days')->format('Y-m-d'),$profile->zone));
             $api=$this->kimai??new KimaiClient($creds['KIMAI_BASE_URL'],$creds['KIMAI_API_TOKEN']);
             $me=$api->me();
             $userId=$me['id']??null;
@@ -385,6 +419,34 @@ final class SyncEngine
                                 TimeMath::dayStart($days[0],$profile->zone),$clock);
                         } finally {$agent->close();}
                     }
+                    // Execution periods of interactive Claude Code / Gemini CLI
+                    // sessions read from their local logs. Same rule as the
+                    // explicit markers: never human work, only a reason for a
+                    // human to attribute the overlapping window.
+                    $assistantConnected=false;
+                    // An enabled assistant whose logs were only partly read
+                    // may hide an execution period: nothing is published
+                    // automatically until a complete read rules it out.
+                    $assistantIncomplete=false;
+                    foreach (AiAssistantLogSource::TOOLS as $tool) {
+                        if (in_array($sources[$tool]['status']??'',['partial','unavailable'],true)) {
+                            $assistantIncomplete=true;
+                        }
+                    }
+                    foreach (AiAssistantLogSource::TOOLS as $tool) {
+                        if (!in_array($sources[$tool]['status']??'',['ok','partial'],true))continue;
+                        $assistantConnected=true;
+                        $context=$this->store->read($tool.'_context.json');
+                        foreach ($context['agent_runs']??[] as $run) {
+                            if (!is_array($run)||!is_string($run['start']??null)||!is_string($run['end']??null))continue;
+                            $agentIntervals[]=[
+                                'run_id'=>(string)($run['run_id']??''),'source'=>$tool,
+                                'start'=>$run['start'],'end'=>$run['end'],'state'=>'completed',
+                                'execution_seconds'=>(int)($run['execution_seconds']??0),
+                                'counts_as_human_work'=>false,'attribution'=>'agent_runtime_only',
+                            ];
+                        }
+                    }
                     $report=[
                         'created_at'=>TimeMath::iso($clock),
                         'profile_id'=>$profile->get('profile_id'),'user_id'=>$userId,
@@ -392,7 +454,7 @@ final class SyncEngine
                         'mode'=>$profile->get('sync_mode'),'writes_enabled_for_this_run'=>$apply,
                         'pending_reconciliation'=>$pending,'sources'=>$sources,'days'=>[],
                         'billing_approved'=>false,'payroll_approved'=>false,
-                        'agent_telemetry_status'=>$agentConnected?
+                        'agent_telemetry_status'=>$agentConnected||$assistantConnected?
                             'explicit_metadata_only':'no_integration_connected',
                         'agent_execution_intervals'=>array_map(static fn($run)=>[
                             'source'=>$run['source'],'start'=>$run['start'],
@@ -417,6 +479,9 @@ final class SyncEngine
                                     if ($overlap>=60) {
                                         $decision['action']='review';
                                         $decision['reason']='agent_execution_overlap_needs_human_attribution';
+                                    } elseif ($assistantIncomplete) {
+                                        $decision['action']='review';
+                                        $decision['reason']='agent_telemetry_incomplete';
                                     } elseif (!self::minimumEvidence($window,$profile)) {
                                         $decision['action']='review';
                                         $decision['reason']='insufficient_independent_desktop_evidence';

@@ -738,3 +738,8 @@ a.button:hover { background:var(--primary-hover); }
   .release-notes-dialog { padding: 16px; }
   .release-notes-header { flex-wrap: wrap; }
 }
+
+.ai-assistant-facts { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1rem; margin: 1rem 0; }
+.ai-assistant-facts dt { font-weight: 600; }
+.ai-assistant-facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .ai-assistant-facts { grid-template-columns: 1fr; } .ai-assistant-facts dd { margin-bottom: .5rem; } }

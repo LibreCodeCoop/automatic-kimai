@@ -412,7 +412,9 @@ final class LocalStore
             'nextcloud_calendar'=>false,'nextcloud_activity'=>false,
             'nextcloud_mail'=>false,'telegram'=>false,
             'telegram_setup'=>(bool)($saved['telegram']??false),
-            'chatgpt_browser'=>true,'claude_browser'=>true,
+            'chatgpt_browser'=>true,'claude_browser'=>true,'gemini_browser'=>true,
+            // Local AI assistant logs are read only after an explicit opt-in.
+            'claude_code'=>false,'gemini_cli'=>false,
         ],$saved);
     }
 
