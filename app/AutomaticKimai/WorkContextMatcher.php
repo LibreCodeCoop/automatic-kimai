@@ -15,7 +15,6 @@ final class WorkContextMatcher
             if (!is_string($hint)||trim($hint)===''||mb_strlen($hint)>64)continue;
             if (preg_match('~(?<![\p{L}\p{N}])'.preg_quote(trim($hint),'~').'(?![\p{L}\p{N}])~iu',$title)===1) {
                 $matched[]=$hint;
-                if (count($matched)>=8)break;
             }
         }
         return array_values(array_unique($matched));

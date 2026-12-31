@@ -24,7 +24,7 @@ O monitoramento continua funcionando, mas uma das fontes selecionadas pode estar
 <h2>Resumo do trabalho</h2>
 <div class="grid overview-metrics">
 <div><div class="muted">Situação</div><div class="metrics" style="font-size:20px">{{ $statusLabel }}</div></div>
-<div><div class="muted">Trabalho fora do Kimai</div><div class="metrics">{{ \App\AutomaticKimai\WeeklyCalendar::hours(60*(int)($status['unrecorded_work_minutes'] ?? 0)) }}</div></div>
+<div><div class="muted">Trabalho fora do Kimai</div><div class="metrics">{{ isset($report['unrecorded_work_minutes']) ? \App\AutomaticKimai\WeeklyCalendar::hours(60*(int)$report['unrecorded_work_minutes']) : '—' }}</div></div>
 <div><div class="muted">Lacunas observadas</div><div class="metrics">{{ $status['coverage_gap_count'] ?? 0 }}</div></div>
 <div><div class="muted">Revisões manuais pendentes</div><div class="metrics">{{ $status['manual_queue_pending_count'] ?? 0 }}</div></div>
 <div><div class="muted">Alertas de agenda</div><div class="metrics">{{ $status['calendar_gap_count'] ?? 0 }}</div></div>

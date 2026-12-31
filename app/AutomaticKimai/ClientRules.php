@@ -17,6 +17,9 @@ final class ClientRules
     /** Context recognized as work, but of the profile's default project. */
     public const DEFAULT=-1;
 
+    /** Names of different clients at once: never a reason to publish. */
+    public const AMBIGUOUS=-2;
+
     public static function validate(mixed $rules): void
     {
         if (!is_array($rules)||!array_is_list($rules)||count($rules)>self::MAX_RULES) {
@@ -66,8 +69,8 @@ final class ClientRules
 
     /**
      * Index of the matching rule, DEFAULT for work of the default project,
-     * or null when the context alone says nothing about the client (an
-     * unnamed terminal, an unnamed chat, or names of two clients at once).
+     * AMBIGUOUS when it points to several clients, or null when the context
+     * alone says nothing about the client (an unnamed terminal or chat).
      */
     public static function match(array $event,Profile $profile): ?int
     {
@@ -79,7 +82,7 @@ final class ClientRules
         ];
         $byLabel=self::matching($profile,'labels',$seen);
         if (count($byLabel)===1)return $byLabel[0];
-        if ($byLabel!==[])return null;
+        if ($byLabel!==[])return self::AMBIGUOUS;
         $url=(string)($event['url']??'');
         if (($event['url_kind']??'')==='github') {
             $path=explode('/',trim((string)parse_url($url,PHP_URL_PATH),'/'));
@@ -87,15 +90,14 @@ final class ClientRules
             foreach ([implode('/',array_slice($path,0,2)),$path[0]] as $name) {
                 $found=self::matching($profile,'repos',[$name]);
                 if (count($found)===1)return $found[0];
-                if ($found!==[])return null;
+                if ($found!==[])return self::AMBIGUOUS;
             }
-            return self::DEFAULT;
         }
         $host=parse_url($url,PHP_URL_HOST);
         if (is_string($host)&&$host!=='') {
             $found=self::matching($profile,'hosts',[$host]);
             if (count($found)===1)return $found[0];
-            if ($found!==[])return null;
+            if ($found!==[])return self::AMBIGUOUS;
         }
         $topics=[
             ...self::strings($event['chat_context']['topic_hints']??[]),
@@ -121,7 +123,12 @@ final class ClientRules
         $found=[];
         foreach ($rules as $index=>$rule) {
             foreach ($rule[$key]??[] as $wanted) {
-                if (in_array(mb_strtolower($wanted),$values,true)) {
+                $wanted=mb_strtolower($wanted);
+                if ($key==='hosts') {
+                    // Collected sites are normalized (www.claude.ai → claude.ai).
+                    $wanted=parse_url(ActivityWatchClient::safeUrl('https://'.$wanted)[0],PHP_URL_HOST)?:$wanted;
+                }
+                if (in_array($wanted,$values,true)) {
                     $found[]=self::sameDestination($rules,$rule,$profile);
                     break;
                 }

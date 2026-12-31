@@ -133,7 +133,8 @@ final class ClientAttributionTest extends TestCase
         $site=self::event('09:00','10:00',['url_kind'=>'work_site','url'=>'https://clinic.example.org']);
         self::assertSame('work',Segmenter::classify($site,$p));
         self::assertSame(0,ClientRules::match($site,$p));
-        self::assertNull(ClientRules::match(self::event('09:00','10:00',['client_labels'=>['Clinic','Bakery']]),$p));
+        self::assertSame(ClientRules::AMBIGUOUS,ClientRules::match(
+            self::event('09:00','10:00',['client_labels'=>['Clinic','Bakery']]),$p));
         self::assertNull(ClientRules::match(self::terminal('09:00','10:00'),$p));
     }
 
@@ -168,6 +169,40 @@ final class ClientAttributionTest extends TestCase
         self::assertGreaterThan(0.9,$windows[0]['client_share']);
     }
 
+    public function test_context_of_several_clients_is_never_a_confident_destination(): void
+    {
+        $bakery=['labels'=>['Bakery'],'customer_id'=>8,'project_id'=>80,'activity_id'=>3];
+        $p=self::profile(['client_rules'=>[self::CLINIC,$bakery]]);
+        $windows=self::segment([self::event('09:00','10:00',['client_labels'=>['Clinic','Bakery']])],$p);
+        self::assertSame(0,$windows[0]['client_share']<=>0.0);
+        self::assertSame([],$windows[0]['topics']);
+        // Neither can the description of one client name another.
+        $windows=self::segment([
+            self::event('09:00','10:00',['client_labels'=>['Clinic']]),
+            self::event('10:00','10:05',['client_labels'=>['Bakery']]),
+            self::event('10:05','11:00',['client_labels'=>['Clinic']]),
+        ],$p);
+        self::assertSame([['09:00','11:00',70]],self::shape($windows));
+        self::assertSame(['Clinic'],$windows[0]['topics']);
+    }
+
+    public function test_every_registered_name_in_a_title_is_considered(): void
+    {
+        $names=['One','Two','Three','Four','Five','Six','Seven','Eight','Nine'];
+        self::assertSame($names,WorkContextMatcher::topics(implode(' ',$names),$names));
+    }
+
+    public function test_site_rules_keep_repositories_and_normalized_sites(): void
+    {
+        $site=['hosts'=>['github.com','www.claude.ai'],'customer_id'=>8,'project_id'=>80,'activity_id'=>3];
+        $p=self::profile(['client_rules'=>[self::CLINIC,$site]]);
+        foreach (['https://github.com/acme/clinic'=>0,'https://github.com/other/thing'=>1,
+            'https://github.com/settings'=>1,'https://www.claude.ai/new'=>1] as $url=>$rule) {
+            [$safe,$kind]=ActivityWatchClient::safeUrl($url,$p->workDomains());
+            self::assertSame($rule,ClientRules::match(self::event('09:00','10:00',['url'=>$safe,'url_kind'=>$kind]),$p),$url);
+        }
+    }
+
     public function test_constant_switching_is_reported_as_mixed(): void
     {
         $events=[];
@@ -192,11 +227,14 @@ final class ClientAttributionTest extends TestCase
     {
         $p=self::profile(['allow_snapshots'=>true]);
         $events=[self::event('09:00','10:00'),self::clinic('10:00','10:40')];
-        foreach (self::segment($events,$p,'2026-11-06T10:55:00+00:00') as $window) {
+        $running=self::segment($events,$p,'2026-11-06T10:55:00+00:00');
+        $settled=self::segment($events,$p,'2026-11-06T11:01:00+00:00');
+        self::assertCount(2,$running);self::assertCount(2,$settled);
+        foreach ($running as $window) {
             self::assertTrue($window['ongoing']);
             self::assertSame('hold',(new Reconciler())->plan($window,$p,[],null,1)['action']);
         }
-        foreach (self::segment($events,$p,'2026-11-06T11:01:00+00:00') as $window) {
+        foreach ($settled as $window) {
             self::assertSame('post',(new Reconciler())->plan($window,$p,[],null,1)['action']);
         }
     }
@@ -211,6 +249,9 @@ final class ClientAttributionTest extends TestCase
         self::assertSame(60,$missing['work_minutes']);
         self::assertSame(120,$missing['unrecognized_minutes']);
         self::assertSame([['customer_id'=>7,'project_id'=>70,'activity_id'=>3,'minutes'=>60]],$missing['by_project']);
+        $unnamed=(new Coverage())->unrecorded('2026-11-06',[self::terminal('09:00','10:00')],[],self::profile(),
+            new DateTimeImmutable('2026-11-07T09:00:00+00:00'));
+        self::assertSame([null,60],[$unnamed['by_project'][0]['project_id'],$unnamed['by_project'][0]['minutes']]);
         $running=(new Coverage())->unrecorded('2026-11-06',$events,[],self::profile(),
             new DateTimeImmutable('2026-11-06T10:00:00+00:00'));
         self::assertSame(0,$running['work_minutes']);

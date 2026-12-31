@@ -60,7 +60,7 @@ final class Segmenter
             if (!in_array($kind,['work','chat'],true)||
                 TimeMath::ts($b)<=TimeMath::ts($first)||TimeMath::ts($a)>=TimeMath::ts($last))continue;
             $client=ClientRules::match($event,$profile);
-            if ($client!==null)$marks[]=[TimeMath::ts($a)<TimeMath::ts($first)?$first:$a,$client];
+            if ($client!==null&&$client!==ClientRules::AMBIGUOUS)$marks[]=[TimeMath::ts($a)<TimeMath::ts($first)?$first:$a,$client];
         }
         usort($marks,static fn($x,$y)=>TimeMath::ts($x[0])<=>TimeMath::ts($y[0]));
         $runs=[];
@@ -105,7 +105,7 @@ final class Segmenter
             if ($found===$client)$own[]=[$x,$y];
         }
         $total=TimeMath::coveredSeconds($all,$a,$b);
-        return $total===0?1.0:round(TimeMath::coveredSeconds($own,$a,$b)/$total,3);
+        return $total===0?1.0:TimeMath::coveredSeconds($own,$a,$b)/$total;
     }
 
     /**
@@ -221,6 +221,8 @@ final class Segmenter
                 if ($kind==='work') $work[]=[$x,$y];
                 if ($kind==='chat') $chat[]=[$x,$y];
                 if (TimeMath::ts($x)<TimeMath::ts($b) && TimeMath::ts($a)<TimeMath::ts($y)) {
+                    // The description must not name another client's work.
+                    if ($rules!==[]&&!in_array(ClientRules::match($event,$profile),[null,$client],true))continue;
                     foreach ([...($event['chat_context']['topic_hints'] ?? []),
                         ...($event['desktop_context']['topic_hints'] ?? []),
                         ...($event['client_labels'] ?? [])] as $topic) {

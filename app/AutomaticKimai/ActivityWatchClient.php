@@ -179,7 +179,6 @@ final class ActivityWatchClient
         if (in_array($host,['claude.ai','www.claude.ai'],true))return ['https://claude.ai','chat'];
         if ($host==='gemini.google.com')return ['https://gemini.google.com','chat'];
         if (in_array($host,['slides.com','www.slides.com'],true))return ['https://slides.com','work_site'];
-        if (in_array($host,$domains,true))return ['https://'.$host,'work_site'];
         if ($host==='github.com') {
             $segments=array_values(array_filter(explode('/',$parts['path']??''),'strlen'));
             if (count($segments)>=2 &&
@@ -195,6 +194,8 @@ final class ActivityWatchClient
                 return ['https://github.com/'.$path,'github'];
             }
         }
+        // After GitHub, whose repository must survive an approved github.com.
+        if (in_array($host,$domains,true))return ['https://'.$host,'work_site'];
         return ['','other'];
     }
 

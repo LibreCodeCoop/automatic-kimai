@@ -200,7 +200,9 @@ final class Coverage
      * session was not published. The last hour of today is left out: it may
      * still be published by a following cycle.
      *
-     * @return array{work_minutes:int,unrecognized_minutes:int,by_project:list<array<string,int>>}
+     * Work that names no single client has null IDs in by_project.
+     *
+     * @return array{work_minutes:int,unrecognized_minutes:int,by_project:list<array<string,int|null>>}
      */
     public function unrecorded(string $day,array $events,array $remote,Profile $profile,
                                DateTimeImmutable $now,array $calendar=[]): array
@@ -217,7 +219,9 @@ final class Coverage
                 ($event['idle_status_known']??null)!==true)continue;
             if (Segmenter::classify($event,$profile)!=='work') {$other[]=$span;continue;}
             $work[]=$span;
-            $projects[ClientRules::match($event,$profile)??ClientRules::DEFAULT][]=$span;
+            $client=$profile->get('client_rules')===[]?ClientRules::DEFAULT:
+                ClientRules::match($event,$profile)??ClientRules::AMBIGUOUS;
+            $projects[$client][]=$span;
         }
         $done=TimeMath::union([...self::recorded($remote,$profile,$floor,$ceiling),
             ...self::personal($calendar,$day,$profile,$floor,$ceiling)]);
@@ -225,8 +229,11 @@ final class Coverage
             static fn($s)=>TimeMath::seconds($s[0],$s[1]),TimeMath::subtract($spans,$except)))/60);
         $byProject=[];
         foreach ($projects as $client=>$spans) {
-            $target=$client===ClientRules::DEFAULT?Reconciler::target([],$profile):
-                ClientRules::target($profile->get('client_rules')[$client]);
+            $target=match($client) {
+                ClientRules::AMBIGUOUS=>['customer_id'=>null,'project_id'=>null,'activity_id'=>null],
+                ClientRules::DEFAULT=>Reconciler::target([],$profile),
+                default=>ClientRules::target($profile->get('client_rules')[$client]),
+            };
             $key=$target['project_id'].'/'.$target['activity_id'];
             $byProject[$key]??=$target+['minutes'=>0];
             $byProject[$key]['minutes']+=$minutes($spans,$done);

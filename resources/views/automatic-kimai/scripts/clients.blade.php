@@ -28,7 +28,16 @@
         row.project_id === null || row.project_id === project) : [], 'Escolha uma atividade');
     };
     fill('customer_id', data.customers, 'Escolha um cliente');
+    const previous = @json(['customer_id'=>old('customer_id'),'project_id'=>old('project_id'),'activity_id'=>old('activity_id')]);
+    const restore = (name) => {
+      const value = String(previous[name] || '');
+      if ([...field(name).options].some((option) => option.value === value)) field(name).value = value;
+    };
+    restore('customer_id');
     projects();
+    restore('project_id');
+    activities();
+    restore('activity_id');
     field('customer_id').addEventListener('change', projects);
     field('project_id').addEventListener('change', activities);
     status.textContent = 'Escolha para onde vão as horas desse cliente.';

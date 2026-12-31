@@ -106,5 +106,8 @@ final class ClientRulesTest extends TestCase
         self::assertSame(['post',70],[$day['sessions'][0]['action'],$day['sessions'][0]['target']['project_id']]);
         $this->get('http://localhost/?view=overview')->assertOk()
             ->assertSee('Há períodos fora do Kimai')->assertSee('Clinic Ltd · Support 2h00');
+        // Refreshing only the computer data keeps the last analysis on screen.
+        $this->store->write('status.json',['result'=>'capture_only']);
+        $this->get('http://localhost/?view=overview')->assertSee('<div class="metrics">2h00</div>',false);
     }
 }

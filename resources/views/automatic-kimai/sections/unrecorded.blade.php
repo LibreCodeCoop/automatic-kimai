@@ -1,10 +1,11 @@
 @php
-$projectNames=[];
+$projectNames=['/'=>'sem cliente definido'];
 foreach ($profile?->get('client_rules') ?? [] as $rule) {
     $projectNames[$rule['project_id'].'/'.$rule['activity_id']]=($rule['name']??'') ?: 'Projeto '.$rule['project_id'];
 }
 $duration=static fn(int $minutes)=>\App\AutomaticKimai\WeeklyCalendar::hours($minutes*60);
 $withheld=[
+    'session_still_running'=>'aguardando a sessão terminar',
     'insufficient_independent_desktop_evidence'=>'boa parte do período não foi reconhecida como trabalho, ou ele é longo demais',
     'more_than_one_client_in_session'=>'mais de um cliente no mesmo período',
     'client_project_unavailable'=>'o projeto do cliente não está disponível no Kimai',
@@ -24,7 +25,7 @@ $missingDays=array_values(array_filter($report['days']??[],static fn($day)=>
 $missing=$day['unrecorded'];
 $reasons=[];
 foreach ($day['sessions']??[] as $session) {
-    if (($session['action']??'')!=='review')continue;
+    if (!in_array($session['action']??'',['review','hold'],true))continue;
     $reasons[]=substr($session['begin'],11,5).'–'.substr($session['end'],11,5).': '.
         ($withheld[$session['reason']??'']??'precisa da sua revisão');
 }
