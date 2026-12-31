@@ -12,6 +12,8 @@ final class Profile
     // No arbitrary ceiling on explicitly authorized groups. Telegram scanning
     // is limited per cycle, independently of the size of the allowlist.
 
+    public const HOST_PATTERN='/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,30}$/D';
+
     private const DEFAULTS = [
         'profile_id' => 'user', 'timezone' => 'UTC',
         'lookback_days' => 3, 'long_idle_minutes' => 10,
@@ -25,6 +27,10 @@ final class Profile
         'work_messenger_dialog_ids' => [],
         'work_messenger_group_titles' => [],
         'work_messenger_recommendations_reviewed' => false,
+        // Desktop programs whose foreground use alone counts as work context.
+        'work_app_kinds' => [],
+        // Which client/project each recognized context belongs to.
+        'client_rules' => [],
         'allow_snapshots' => false, 'alert_on_unrecorded_weekdays' => false,
         'sync_mode' => 'review_only', 'allow_auto_nonbillable_preview' => false,
         'auto_min_work_minutes' => 8, 'auto_max_unknown_fraction' => 0.55,
@@ -98,7 +104,7 @@ final class Profile
         }
         $allowedGroupIds=array_fill_keys($settings['work_messenger_dialog_ids'],true);
         foreach ($settings['work_domains'] as $host) {
-            if (!is_string($host) || !preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,30}$/D', $host)) {
+            if (!is_string($host) || !preg_match(self::HOST_PATTERN, $host)) {
                 throw new InvalidArgumentException('Domains must be exact lowercase DNS hosts');
             }
         }
@@ -136,6 +142,11 @@ final class Profile
                 throw new InvalidArgumentException('Invalid cached Telegram group titles');
             }
         }
+        if (!is_array($settings['work_app_kinds']) || !array_is_list($settings['work_app_kinds']) ||
+            array_diff($settings['work_app_kinds'],DesktopApps::WORK_KINDS)!==[]) {
+            throw new InvalidArgumentException('Invalid work program kinds');
+        }
+        ClientRules::validate($settings['client_rules']);
         $this->settings = $settings;
     }
 
@@ -157,6 +168,20 @@ final class Profile
         return $this->settings['work_messenger_dialog_ids']===[] ?
             $this->settings['work_messenger_labels'] :
             $this->settings['work_messenger_classification_labels'];
+    }
+
+    /** Topics and client names whose appearance in a consulted title means work. */
+    public function workLabels(): array
+    {
+        return array_values(array_unique([...$this->settings['work_topic_hints'],
+            ...ClientRules::values($this->settings['client_rules'],'labels')]));
+    }
+
+    /** Professional sites, including those that identify a client. */
+    public function workDomains(): array
+    {
+        return array_values(array_unique([...$this->settings['work_domains'],
+            ...ClientRules::values($this->settings['client_rules'],'hosts')]));
     }
 
     public function allowsAutomaticPublication(): bool

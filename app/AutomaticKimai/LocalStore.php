@@ -415,6 +415,8 @@ final class LocalStore
             'chatgpt_browser'=>true,'claude_browser'=>true,'gemini_browser'=>true,
             // Local AI assistant logs are read only after an explicit opt-in.
             'claude_code'=>false,'gemini_cli'=>false,
+            // Titles of AI desktop apps, matched only against approved names.
+            'ai_desktop'=>false,
         ],$saved);
     }
 

@@ -15,7 +15,6 @@ final class WorkContextMatcher
             if (!is_string($hint)||trim($hint)===''||mb_strlen($hint)>64)continue;
             if (preg_match('~(?<![\p{L}\p{N}])'.preg_quote(trim($hint),'~').'(?![\p{L}\p{N}])~iu',$title)===1) {
                 $matched[]=$hint;
-                if (count($matched)>=8)break;
             }
         }
         return array_values(array_unique($matched));
@@ -85,7 +84,12 @@ final class WorkContextMatcher
                 };
                 if ($source===null||!($sources[$source]??false)) {
                     $event['chat_context']['topic_hints']=[];
+                    $event['client_labels']=[];
                 }
+            }
+            if (!($sources['ai_desktop']??false)&&isset($event['desktop_context'])) {
+                // Its title was read only under this source's consent.
+                $event['desktop_context']=null;$event['client_labels']=[];
             }
             $hint=$event['messenger_hint']??null;
             if (is_array($hint)&&(!($sources['telegram']??false)||

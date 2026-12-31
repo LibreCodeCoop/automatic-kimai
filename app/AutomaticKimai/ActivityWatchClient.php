@@ -179,7 +179,6 @@ final class ActivityWatchClient
         if (in_array($host,['claude.ai','www.claude.ai'],true))return ['https://claude.ai','chat'];
         if ($host==='gemini.google.com')return ['https://gemini.google.com','chat'];
         if (in_array($host,['slides.com','www.slides.com'],true))return ['https://slides.com','work_site'];
-        if (in_array($host,$domains,true))return ['https://'.$host,'work_site'];
         if ($host==='github.com') {
             $segments=array_values(array_filter(explode('/',$parts['path']??''),'strlen'));
             if (count($segments)>=2 &&
@@ -195,6 +194,8 @@ final class ActivityWatchClient
                 return ['https://github.com/'.$path,'github'];
             }
         }
+        // After GitHub, whose repository must survive an approved github.com.
+        if (in_array($host,$domains,true))return ['https://'.$host,'work_site'];
         return ['','other'];
     }
 
@@ -223,7 +224,9 @@ final class ActivityWatchClient
         if (TimeMath::ts($start)>=TimeMath::ts($end)) {
             throw new InvalidArgumentException('ActivityWatch range must increase');
         }
-        $topics=$profile?->get('work_topic_hints')??[];
+        $topics=$profile?->workLabels()??[];
+        $clientLabels=$profile===null?[]:ClientRules::values($profile->get('client_rules'),'labels');
+        $workApps=$profile?->get('work_app_kinds')??[];
         $telegramTitles=$profile!==null&&($sources['telegram']??false)?
             WorkContextMatcher::telegramTitles($profile):[];
         $telegramScope=$telegramTitles!==[]?WorkContextMatcher::telegramScope($profile):null;
@@ -301,12 +304,28 @@ final class ActivityWatchClient
                 $messenger=WorkContextMatcher::telegram($app,$window[2]['title']??null,$telegramTitles);
                 if ($messenger!==null)$messenger['scope_digest']=$telegramScope;
             }
+            $desktop=null;$clients=[];
+            if (!$inactive&&$known&&!$private) {
+                $appKind=DesktopApps::kind($app);
+                $title=($isBrowser?$web[2]['title']??null:$window[2]['title']??null);
+                if ($appKind==='ai_desktop'&&($sources['ai_desktop']??false)) {
+                    $desktop=['app_context'=>$appKind,
+                        'topic_hints'=>WorkContextMatcher::topics($title,$topics)];
+                }
+                // A client name is looked up only in contexts already
+                // consulted as work; other titles are never inspected.
+                if ($desktop!==null||in_array($appKind,$workApps,true)||
+                    in_array($kind,['github','work_site','internal_domain'],true)) {
+                    $clients=WorkContextMatcher::topics($title,$clientLabels);
+                }
+            }
             $event=[
                 'start'=>TimeMath::iso($a),'end'=>TimeMath::iso($b),
                 'app'=>$app,'url_kind'=>$kind,'url'=>$safe,'afk'=>$inactive,
                 'idle_status_known'=>$known,'private'=>$private,
                 'source'=>'activitywatch','chat_context'=>$chat,
                 'messenger_hint'=>$messenger,'afk_reading_hint'=>null,'talk_context'=>null,
+                'desktop_context'=>$desktop,'client_labels'=>$clients,
             ];
             $last=count($out)-1;
             $merge=$last>=0&&$out[$last]['end']===$event['start'];

@@ -29,6 +29,11 @@ final class SettingsSnapshot
         $profile=$store->profile()?->toArray();
         if ($profile!==null) {
             foreach (self::LOCAL_PROFILE as $key)unset($profile[$key]);
+            // Unused newer settings stay out: older versions reject unknown
+            // keys, and existing backups must keep the same digest.
+            foreach (['work_app_kinds','client_rules'] as $key) {
+                if ($profile[$key]===[])unset($profile[$key]);
+            }
             $profile['sync_mode']='review_only';
             $profile['allow_auto_nonbillable_preview']=false;
         }

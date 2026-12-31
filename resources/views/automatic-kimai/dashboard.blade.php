@@ -84,6 +84,9 @@ try {
 @if($view==='kimai')
 @include('automatic-kimai.sections.kimai')
 @endif
+@if($view==='clients')
+@include('automatic-kimai.sections.clients')
+@endif
 @if($view==='settings_sync')
 @include('automatic-kimai.sections.settings-sync')
 @endif
@@ -147,6 +150,9 @@ try {
 @include('automatic-kimai.scripts.release-notes')
 @if($view==='kimai')
 @include('automatic-kimai.scripts.catalog')
+@endif
+@if($view==='clients')
+@include('automatic-kimai.scripts.clients')
 @endif
 @if($view==='calendar')
 @include('automatic-kimai.scripts.calendar')

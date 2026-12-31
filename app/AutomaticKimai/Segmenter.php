@@ -22,7 +22,7 @@ final class Segmenter
         $kind = $event['url_kind'] ?? '';
         if (in_array($kind, ['work_site','internal_domain'], true)) {
             $host = parse_url((string) ($event['url'] ?? ''), PHP_URL_HOST);
-            if (is_string($host) && in_array($host, $profile->get('work_domains'), true)) return 'work';
+            if (is_string($host) && in_array($host, $profile->workDomains(), true)) return 'work';
         }
         $hint = $event['messenger_hint'] ?? null;
         if (is_array($hint) && in_array($hint['client_hint'] ?? null,
@@ -31,11 +31,81 @@ final class Segmenter
         if ($kind === 'chat' || !empty($event['chat_context'])) {
             $topics = $event['chat_context']['topic_hints'] ?? [];
             foreach (is_array($topics)?$topics:[] as $topic) {
-                if (WorkContextMatcher::approvedTopic($topic,$profile->get('work_topic_hints')))return 'work';
+                if (WorkContextMatcher::approvedTopic($topic,$profile->workLabels()))return 'work';
             }
             return 'chat';
         }
+        $app=DesktopApps::kind($event['app'] ?? null);
+        if (in_array($app,$profile->get('work_app_kinds'),true)) return 'work';
+        $topics = $app==='ai_desktop' ? ($event['desktop_context']['topic_hints'] ?? []) : [];
+        foreach (is_array($topics)?$topics:[] as $topic) {
+            if (WorkContextMatcher::approvedTopic($topic,$profile->workLabels()))return 'work';
+        }
         return 'other';
+    }
+
+    /**
+     * Cut one continuous group where the client changes. A stretch shorter
+     * than the minimum session joins its longer neighbour, and context that
+     * names no client follows the work around it.
+     *
+     * @return list<array{0:DateTimeImmutable,1:DateTimeImmutable,2:int}>
+     */
+    private static function byClient(array $group,array $rows,Profile $profile): array
+    {
+        $first=$group[0][0];$last=$group[count($group)-1][1];
+        if ($profile->get('client_rules')===[])return [[$first,$last,ClientRules::DEFAULT]];
+        $marks=[];
+        foreach ($rows as [$a,$b,$kind,$event]) {
+            if (!in_array($kind,['work','chat'],true)||
+                TimeMath::ts($b)<=TimeMath::ts($first)||TimeMath::ts($a)>=TimeMath::ts($last))continue;
+            $client=ClientRules::match($event,$profile);
+            if ($client!==null&&$client!==ClientRules::AMBIGUOUS)$marks[]=[TimeMath::ts($a)<TimeMath::ts($first)?$first:$a,$client];
+        }
+        usort($marks,static fn($x,$y)=>TimeMath::ts($x[0])<=>TimeMath::ts($y[0]));
+        $runs=[];
+        foreach ($marks as [$at,$client]) {
+            if ($runs===[])$runs[]=[$first,$client];
+            elseif ($runs[count($runs)-1][1]!==$client)$runs[]=[TimeMath::minuteFloor($at),$client];
+        }
+        if ($runs===[])return [[$first,$last,ClientRules::DEFAULT]];
+        $minimum=$profile->get('min_session_minutes')*60;
+        $from=TimeMath::minuteCeil($first);$to=TimeMath::minuteFloor($last);
+        while (count($runs)>1) {
+            $lengths=[];
+            foreach ($runs as $i=>[$start]) {
+                $lengths[$i]=TimeMath::seconds($i===0?$from:$start,$runs[$i+1][0]??$to);
+            }
+            $short=array_search(min($lengths),$lengths,true);
+            if ($lengths[$short]>=$minimum)break;
+            $left=$lengths[$short-1]??-1;$right=$lengths[$short+1]??-1;
+            $runs[$short][1]=$runs[$left>=$right?$short-1:$short+1][1];
+            $merged=[];
+            foreach ($runs as $run) {
+                if ($merged===[]||$merged[count($merged)-1][1]!==$run[1])$merged[]=$run;
+            }
+            $runs=$merged;
+        }
+        $result=[];
+        foreach ($runs as $i=>[$start,$client])$result[]=[$start,$runs[$i+1][0]??$last,$client];
+        return $result;
+    }
+
+    /** Part of the identified context that really belongs to that client. */
+    private static function clientShare(array $rows,DateTimeImmutable $a,DateTimeImmutable $b,
+                                        int $client,Profile $profile): float
+    {
+        $own=[];$all=[];
+        foreach ($rows as [$x,$y,$kind,$event]) {
+            if (!in_array($kind,['work','chat'],true)||
+                TimeMath::ts($y)<=TimeMath::ts($a)||TimeMath::ts($x)>=TimeMath::ts($b))continue;
+            $found=ClientRules::match($event,$profile);
+            if ($found===null)continue;
+            $all[]=[$x,$y];
+            if ($found===$client)$own[]=[$x,$y];
+        }
+        $total=TimeMath::coveredSeconds($all,$a,$b);
+        return $total===0?1.0:TimeMath::coveredSeconds($own,$a,$b)/$total;
     }
 
     /**
@@ -115,9 +185,19 @@ final class Segmenter
             else $groups[$index][] = [$a,$b];
         }
         $output = [];
+        $rules=$profile->get('client_rules');
+        // The client of a short stretch is only settled once no later event
+        // can still join this group; until then every part stays ongoing.
+        $settle=60*($rules===[]?$profile->get('settle_minutes'):
+            max($profile->get('settle_minutes'),$profile->get('max_bridge_minutes')));
+        $pieces=[];
         foreach ($groups as $group) {
-            $first=$group[0][0];
-            $last=$group[count($group)-1][1];
+            $end=$group[count($group)-1][1];
+            foreach (self::byClient($group,$rows,$profile) as [$x,$y,$client]) {
+                $pieces[]=[$group,$x,$y,$client,$end];
+            }
+        }
+        foreach ($pieces as [$group,$first,$last,$client,$groupEnd]) {
             $a=TimeMath::minuteCeil($first);
             $b=TimeMath::minuteFloor($last);
             // Midnight is an exclusive endpoint, not evidence of the next day.
@@ -141,7 +221,11 @@ final class Segmenter
                 if ($kind==='work') $work[]=[$x,$y];
                 if ($kind==='chat') $chat[]=[$x,$y];
                 if (TimeMath::ts($x)<TimeMath::ts($b) && TimeMath::ts($a)<TimeMath::ts($y)) {
-                    foreach (($event['chat_context']['topic_hints'] ?? []) as $topic) {
+                    // The description must not name another client's work.
+                    if ($rules!==[]&&!in_array(ClientRules::match($event,$profile),[null,$client],true))continue;
+                    foreach ([...($event['chat_context']['topic_hints'] ?? []),
+                        ...($event['desktop_context']['topic_hints'] ?? []),
+                        ...($event['client_labels'] ?? [])] as $topic) {
                         if (is_string($topic) && mb_strlen($topic)<64) $topics[]=$topic;
                     }
                 }
@@ -159,9 +243,15 @@ final class Segmenter
                 'missing'=>$missing,'topics'=>$topics,
             ];
             $anchor=$a->setTime((int)$a->format('H'),intdiv((int)$a->format('i'),15)*15);
-            $id=substr(hash('sha256',$profile->get('profile_id').'|'.$day.'|'.TimeMath::iso($anchor)),0,24);
+            $target=$client===ClientRules::DEFAULT?null:ClientRules::target($rules[$client]);
+            $identity=$profile->get('profile_id').'|'.$day.'|'.TimeMath::iso($anchor);
+            if ($target!==null) {
+                $canonical['target']=$target;
+                $identity.='|'.$target['project_id'].'|'.$target['activity_id'];
+            }
+            $id=substr(hash('sha256',$identity),0,24);
             $ongoing=($day===$clock->format('Y-m-d')) &&
-                TimeMath::seconds($last,$clock)<$profile->get('settle_minutes')*60;
+                TimeMath::seconds($groupEnd,$clock)<$settle;
             $output[]=[
                 'id'=>$id,'date'=>$day,'start'=>TimeMath::iso($a),
                 'end'=>TimeMath::iso($b),'work_seconds'=>$workSeconds,
@@ -170,6 +260,8 @@ final class Segmenter
                 'topics'=>$topics,
                 'evidence_digest'=>CanonicalJson::digest($canonical),
                 'human_duration_verified'=>false,'billable'=>false,
+                'target'=>$target,
+                'client_share'=>$rules===[]?1.0:self::clientShare($rows,$a,$b,$client,$profile),
             ];
         }
         for($i=1;$i<count($output);$i++) {

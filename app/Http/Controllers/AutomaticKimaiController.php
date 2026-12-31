@@ -48,6 +48,7 @@ final class AutomaticKimaiController extends Controller
             'review'=>'Conciliação de horas',
             'calendar'=>'Calendário semanal',
             'manual'=>'Informar horas',
+            'clients'=>'Clientes e programas',
             'kimai'=>'Conta Kimai',
             'settings_sync'=>'Backup e sincronização',
             'sources'=>'Fontes de dados',
@@ -62,6 +63,7 @@ final class AutomaticKimaiController extends Controller
             'review'=>'Acompanhe horas reconciliadas e observações monitoradas automaticamente.',
             'calendar'=>'Compare lançamentos confirmados e evidências que ainda precisam de revisão.',
             'manual'=>'Informe atividades realizadas fora da coleta automática.',
+            'clients'=>'Defina o que conta como trabalho e para qual projeto do Kimai vai cada cliente.',
             'kimai'=>'Visualize sua conta e altere a conexão apenas se necessário.',
             'settings_sync'=>'Proteja suas configurações com criptografia e sincronize entre computadores.',
             'sources'=>'Controle quais informações o aplicativo pode consultar.',
@@ -218,6 +220,10 @@ final class AutomaticKimaiController extends Controller
                     'project_id'=>(int)$data['project_id'],
                     'activity_id'=>(int)$data['activity_id'],
                     'work_domains'=>$domains,
+                    // Project numbers of one Kimai mean nothing in another.
+                    'client_rules'=>rtrim($data['kimai_url'],'/')===
+                        rtrim((string)($original['KIMAI_BASE_URL']??''),'/')?
+                        ($currentProfile?->get('client_rules')??[]):[],
                     'sync_mode'=>'review_only',
                     'allow_auto_nonbillable_preview'=>false,
                 ]));
