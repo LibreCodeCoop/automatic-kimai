@@ -214,4 +214,21 @@ return [
 
     'partitioned' => env('SESSION_PARTITIONED_COOKIE', false),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Session Serialization
+    |--------------------------------------------------------------------------
+    |
+    | This value controls the serialization strategy for session data. The
+    | session only holds text and form errors, so "json" is enough. Session
+    | attributes are then not read with unserialize(). With SESSION_ENCRYPT
+    | on, Laravel still unserializes the encrypted envelope, so this is no
+    | full protection if the APP_KEY is leaked.
+    |
+    | Supported: "json", "php"
+    |
+    */
+
+    'serialization' => 'json',
+
 ];
