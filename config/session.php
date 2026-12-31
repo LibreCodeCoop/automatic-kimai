@@ -220,8 +220,10 @@ return [
     |--------------------------------------------------------------------------
     |
     | This value controls the serialization strategy for session data. The
-    | session only holds text and form errors, so "json" is enough and never
-    | restores PHP objects ("gadget chains") if the APP_KEY is leaked.
+    | session only holds text and form errors, so "json" is enough. Session
+    | attributes are then not read with unserialize(). With SESSION_ENCRYPT
+    | on, Laravel still unserializes the encrypted envelope, so this is no
+    | full protection if the APP_KEY is leaked.
     |
     | Supported: "json", "php"
     |
