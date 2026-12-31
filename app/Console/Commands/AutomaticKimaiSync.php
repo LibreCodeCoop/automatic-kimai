@@ -32,7 +32,8 @@ final class AutomaticKimaiSync extends Command
             }
             $result=(new SyncEngine($store))->run($apply,(bool)$this->option('capture-only'));
             $this->info('PHP_CYCLE '.$result['result'].' remote_writes='.
-                ($result['remote_writes']??0).' reviews='.($result['review_count']??0));
+                ($result['remote_writes']??0).' reviews='.($result['review_count']??0).
+                ' unrecorded_work_minutes='.($result['unrecorded_work_minutes']??0));
             return self::SUCCESS;
         } catch (Throwable $e) {
             // Exception type only. Do not echo provider URLs, responses or tokens.

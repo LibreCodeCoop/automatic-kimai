@@ -58,6 +58,16 @@ final class Reconciler
         ];
     }
 
+    /** Kimai destination of a window: its client's project or the default one. */
+    public static function target(array $window,Profile $profile): array
+    {
+        return $window['target']??[
+            'customer_id'=>$profile->get('customer_id'),
+            'project_id'=>$profile->get('project_id'),
+            'activity_id'=>$profile->get('activity_id'),
+        ];
+    }
+
     /**
      * Never changes the server; pure decision based on one authenticated user.
      */
@@ -70,7 +80,9 @@ final class Reconciler
             !TimeMath::validDailyInterval($a,$b,$profile->zone)) {
             return self::decision('review',$window,null,'invalid_interval');
         }
-        if ($window['ongoing']&&!$profile->get('allow_snapshots')) {
+        $target=self::target($window,$profile);
+        // Which client a running session belongs to is not settled yet.
+        if ($window['ongoing']&&(!$profile->get('allow_snapshots')||$profile->get('client_rules')!==[])) {
             return self::decision('hold',$window,null,'session_still_running');
         }
         if ($known===null) {
@@ -90,8 +102,8 @@ final class Reconciler
             if (!$allowRestore||$restoredBefore||!is_array($old)||
                 ($old['id']??null)!==$id||
                 !is_bool($old['billable']??null)||($old['exported']??null)!==false||
-                ($old['project']??null)!==$profile->get('project_id')||
-                ($old['activity']??null)!==$profile->get('activity_id')||
+                ($old['project']??null)!==$target['project_id']||
+                ($old['activity']??null)!==$target['activity_id']||
                 !in_array($old['user']??null,[null,$userId],true)||
                 !is_string($old['description']??null)||trim($old['description'])===''||
                 self::overlaps($remote,$a,$b)!==[]) {
@@ -113,8 +125,8 @@ final class Reconciler
             return self::decision('review',$window,$id,'remote_was_edited_outside_agent');
         }
         if (!in_array($current['user'],[null,$userId],true)||
-            $current['project']!==$profile->get('project_id') ||
-            $current['activity']!==$profile->get('activity_id') ||
+            $current['project']!==$target['project_id'] ||
+            $current['activity']!==$target['activity_id'] ||
             !is_bool($current['billable']??null)||$current['exported']!==false) {
             return self::decision('review',$window,$id,'contract_or_export_guard');
         }
@@ -149,11 +161,12 @@ final class Reconciler
         if (!TimeMath::validDailyInterval($a,$b,$profile->zone)) {
             throw new RuntimeException('Invalid daily timesheet interval');
         }
+        $target=self::target($window,$profile);
         return [
             'begin'=>$a->format('Y-m-d\TH:i:s'),
             'end'=>$b->format('Y-m-d\TH:i:s'),
-            'project'=>$profile->get('project_id'),
-            'activity'=>$profile->get('activity_id'),
+            'project'=>$target['project_id'],
+            'activity'=>$target['activity_id'],
             'billable'=>false,'exported'=>false,
             'description'=>self::description($window),
         ];
@@ -169,8 +182,8 @@ final class Reconciler
                 $b->format('Y-m-d\TH:i:s')===$expected['end'] &&
                 ($row['duration']??null)===(int)round(TimeMath::seconds($a,$b))&&
                 in_array(self::linkedId($row['user']??null),[null,$userId],true)&&
-                self::linkedId($row['project']??null)===$profile->get('project_id') &&
-                self::linkedId($row['activity']??null)===$profile->get('activity_id')&&
+                self::linkedId($row['project']??null)===($expected['project']??$profile->get('project_id')) &&
+                self::linkedId($row['activity']??null)===($expected['activity']??$profile->get('activity_id'))&&
                 ($row['billable']??null)===($expected['billable']??null)&&
                 ($row['exported']??null)===false&&
                 ($row['description']??null)===$expected['description'];

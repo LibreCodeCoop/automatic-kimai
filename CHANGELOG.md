@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- New **Clientes e programas** screen: rules send recognized work to the Kimai
+  project of each client, by name, site or GitHub repository. A session is cut
+  where the client changes; sessions that mix clients go to review, and
+  running sessions wait until their client is settled.
+- Editors and terminals can count as work context, and the new optional source
+  **AI desktop apps** (disabled by default) recognizes the Claude and ChatGPT
+  desktop apps when the window shows an approved name.
+- The overview now warns about recognized work missing from Kimai, activity
+  that was not recognized, and why each session was withheld.
 - New optional sources **Claude Code** and **Gemini CLI** (disabled by
   default): read the assistants' local session logs and keep only the times
   of typed prompts and of agent execution. Prompts act as review anchors for

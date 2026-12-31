@@ -41,6 +41,10 @@
 <div class="source-category">
 <h3>Assistentes de IA neste computador</h3>
 <div class="source-option">
+<input type="checkbox" name="source_ai_desktop" id="source-ai_desktop" value="1" @checked($sources['ai_desktop'])>
+<div><label for="source-ai_desktop">Aplicativos de IA no desktop</label><p>Claude e ChatGPT instalados no computador. O título da janela é comparado com os assuntos e clientes cadastrados; só o nome que coincidir é guardado, e só então o período conta como trabalho.</p></div>
+</div>
+<div class="source-option">
 <input type="checkbox" name="source_claude_code" id="source-claude_code" value="1" @checked($sources['claude_code'])>
 <div><label for="source-claude_code">Claude Code</label><p>Lê os registros locais de sessão do Claude Code (terminal, IDE e app desktop) e guarda apenas os horários dos prompts digitados e dos períodos em que o agente executou. Não copia prompts, respostas, arquivos ou nomes de projetos. Sessões automatizadas (SDK, pipelines, subagentes) são ignoradas.</p></div>
 </div>

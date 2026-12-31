@@ -195,6 +195,48 @@ final class Coverage
         return $warnings;
     }
 
+    /**
+     * Totals of a day that are missing from Kimai, whatever the reason a
+     * session was not published. The last hour of today is left out: it may
+     * still be published by a following cycle.
+     *
+     * @return array{work_minutes:int,unrecognized_minutes:int,by_project:list<array<string,int>>}
+     */
+    public function unrecorded(string $day,array $events,array $remote,Profile $profile,
+                               DateTimeImmutable $now,array $calendar=[]): array
+    {
+        $clock=$now->setTimezone($profile->zone);
+        [$floor,$ceiling]=self::clipped($day,$profile,
+            $clock->format('Y-m-d')===$day?$clock->modify('-1 hour'):$clock);
+        $empty=['work_minutes'=>0,'unrecognized_minutes'=>0,'by_project'=>[]];
+        if (TimeMath::ts($ceiling)<=TimeMath::ts($floor))return $empty;
+        $work=[];$other=[];$projects=[];
+        foreach ($events as $event) {
+            $span=self::interval($event,'start','end',$profile,$floor,$ceiling);
+            if ($span===null||($event['private']??false)||($event['afk']??false)||
+                ($event['idle_status_known']??null)!==true)continue;
+            if (Segmenter::classify($event,$profile)!=='work') {$other[]=$span;continue;}
+            $work[]=$span;
+            $projects[ClientRules::match($event,$profile)??ClientRules::DEFAULT][]=$span;
+        }
+        $done=TimeMath::union([...self::recorded($remote,$profile,$floor,$ceiling),
+            ...self::personal($calendar,$day,$profile,$floor,$ceiling)]);
+        $minutes=static fn(array $spans,array $except):int=>(int)round(array_sum(array_map(
+            static fn($s)=>TimeMath::seconds($s[0],$s[1]),TimeMath::subtract($spans,$except)))/60);
+        $byProject=[];
+        foreach ($projects as $client=>$spans) {
+            $target=$client===ClientRules::DEFAULT?Reconciler::target([],$profile):
+                ClientRules::target($profile->get('client_rules')[$client]);
+            $key=$target['project_id'].'/'.$target['activity_id'];
+            $byProject[$key]??=$target+['minutes'=>0];
+            $byProject[$key]['minutes']+=$minutes($spans,$done);
+        }
+        $byProject=array_values(array_filter($byProject,static fn($row)=>$row['minutes']>0));
+        usort($byProject,static fn($a,$b)=>$b['minutes']<=>$a['minutes']);
+        return ['work_minutes'=>$minutes($work,$done),
+            'unrecognized_minutes'=>$minutes($other,[...$done,...$work]),'by_project'=>$byProject];
+    }
+
     /** Suggest observed unrecorded intervals, not measured human hours. */
     public function reviewable(string $day,array $events,array $remote,Profile $profile,
                                DateTimeImmutable $now,array $calendar=[],array $anchors=[]): array

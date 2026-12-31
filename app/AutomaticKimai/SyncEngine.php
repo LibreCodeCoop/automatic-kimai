@@ -15,6 +15,9 @@ use Throwable;
  */
 final class SyncEngine
 {
+    /** Below this share the hours of one client would land on another. */
+    private const MIN_CLIENT_SHARE=0.6;
+
     public function __construct(
         private readonly LocalStore $store,
         private readonly ?ActivityWatchClient $watcher=null,
@@ -64,7 +67,7 @@ final class SyncEngine
                 [$events,$stats]=$watch->collect(
                     $start->setTimezone(new DateTimeZone('UTC')),
                     $end->setTimezone(new DateTimeZone('UTC')),
-                    $profile->get('work_domains'),$profile,$sourceOpts,
+                    $profile->workDomains(),$profile,$sourceOpts,
                 );
                 if (($stats['window_events']??0)<1 || ($stats['afk_events']??0)<1) {
                     $captured[$day]=['status'=>'insufficient_source','events'=>count($events)];
@@ -375,14 +378,14 @@ final class SyncEngine
                     throw new RuntimeException('Calendar unavailable; automatic write blocked');
                 }
             }
-            $api->validateCatalog($profile);
+            $unavailableTargets=$api->validateCatalog($profile);
             $days=[];
             for($i=$lookback-1;$i>=0;$i--) {
                 $days[]=$clock->modify('-'.$i.' days')->format('Y-m-d');
             }
             $remote=$api->timesheets($userId,$days,$profile->zone);
             return $this->store->withPublicationLock(function () use (
-                $settings,$apply,$profile,$creds,$userId,$api,$days,$sources,$sourceOpts,$clock,$remote,&$status
+                $settings,$apply,$profile,$creds,$userId,$api,$days,$sources,$sourceOpts,$clock,$remote,$unavailableTargets,&$status
             ) {
                 // Setup or restore may have changed policy while network reads
                 // were running. Revalidate under the same lock as settings writes.
@@ -454,6 +457,7 @@ final class SyncEngine
                         'mode'=>$profile->get('sync_mode'),'writes_enabled_for_this_run'=>$apply,
                         'pending_reconciliation'=>$pending,'sources'=>$sources,'days'=>[],
                         'billing_approved'=>false,'payroll_approved'=>false,
+                        'unavailable_client_projects'=>$unavailableTargets,
                         'agent_telemetry_status'=>$agentConnected||$assistantConnected?
                             'explicit_metadata_only':'no_integration_connected',
                         'agent_execution_intervals'=>array_map(static fn($run)=>[
@@ -482,6 +486,14 @@ final class SyncEngine
                                     } elseif ($assistantIncomplete) {
                                         $decision['action']='review';
                                         $decision['reason']='agent_telemetry_incomplete';
+                                    } elseif (($window['target']??null)!==null && in_array(
+                                        $window['target']['project_id'].'/'.$window['target']['activity_id'],
+                                        $unavailableTargets,true)) {
+                                        $decision['action']='review';
+                                        $decision['reason']='client_project_unavailable';
+                                    } elseif (($window['client_share']??1.0)<self::MIN_CLIENT_SHARE) {
+                                        $decision['action']='review';
+                                        $decision['reason']='more_than_one_client_in_session';
                                     } elseif (!self::minimumEvidence($window,$profile)) {
                                         $decision['action']='review';
                                         $decision['reason']='insufficient_independent_desktop_evidence';
@@ -511,7 +523,7 @@ final class SyncEngine
                         }
                         $report['days'][]=[
                             'day'=>$day,'warning'=>$warning,'sessions'=>$sessions,
-                            'coverage_gaps'=>[],
+                            'coverage_gaps'=>[],'unrecorded'=>null,
                             'review_intervals'=>[],
                             'calendar_gap_alerts'=>$coverage->calendarGaps($day,$calendar,$remote,$profile,$clock),
                             'missing_workday_alerts'=>$coverage->missingWorkday($day,$remote,$profile,$clock),
@@ -601,6 +613,8 @@ final class SyncEngine
                                 $events=$reviewEvidenceByDay[$date]??[];
                                 $dayReport['coverage_gaps']=$coverage->observedGaps(
                                     $date,$events,$coverageRemote,$profile,$clock,$calendar,$anchors);
+                                $dayReport['unrecorded']=$coverage->unrecorded(
+                                    $date,$events,$coverageRemote,$profile,$clock,$calendar);
                                 $dayReport['review_intervals']=$coverage->reviewable(
                                     $date,$events,$coverageRemote,$profile,$clock,$calendar,$anchors);
                             }
@@ -619,6 +633,11 @@ final class SyncEngine
                                 'calendar_gap_alerts'=>'calendar_gap_count',
                                 'missing_workday_alerts'=>'missing_workday_count'] as $field=>$counter) {
                                 $report[$counter]=array_sum(array_map(static fn($day)=>count($day[$field]),$report['days']));
+                            }
+                            foreach (['work_minutes'=>'unrecorded_work_minutes',
+                                'unrecognized_minutes'=>'unrecognized_activity_minutes'] as $field=>$counter) {
+                                $report[$counter]=array_sum(array_map(
+                                    static fn($day)=>$day['unrecorded'][$field]??0,$report['days']));
                             }
                             $report['overnight_review_count']=0;
                             $lastEnd=[];
@@ -666,7 +685,8 @@ final class SyncEngine
                     $status['result']='success';
                     foreach (['coverage_gap_count','manual_review_interval_count',
                         'calendar_gap_count','missing_workday_count','overnight_review_count',
-                        'manual_queue_pending_count','auto_observed_count'] as $key) {
+                        'manual_queue_pending_count','auto_observed_count',
+                        'unrecorded_work_minutes','unrecognized_activity_minutes'] as $key) {
                         $status[$key]=$report[$key];
                     }
                     $status['review_count']=array_sum(array_map(static fn($day)=>

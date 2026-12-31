@@ -169,17 +169,38 @@ final class KimaiClient
         ];
     }
 
-    public function validateCatalog(Profile $profile): void
+    /**
+     * The default destination must exist. Client projects are returned when
+     * unavailable, so one archived project does not stop the others.
+     *
+     * @return list<string> "project/activity" of client rules that cannot receive hours
+     */
+    public function validateCatalog(Profile $profile): array
     {
         $cat=$this->catalog();
+        self::assertTarget($cat,[
+            'customer_id'=>$profile->get('customer_id'),
+            'project_id'=>$profile->get('project_id'),
+            'activity_id'=>$profile->get('activity_id'),
+        ]);
+        $unavailable=[];
+        foreach ($profile->get('client_rules') as $rule) {
+            try {self::assertTarget($cat,$rule);}
+            catch (RuntimeException) {$unavailable[]=$rule['project_id'].'/'.$rule['activity_id'];}
+        }
+        return array_values(array_unique($unavailable));
+    }
+
+    public static function assertTarget(array $cat,array $target): void
+    {
         $project=null;$activity=null;
-        foreach ($cat['projects'] as $p)if ($p['id']===$profile->get('project_id'))$project=$p;
-        foreach ($cat['activities'] as $a)if ($a['id']===$profile->get('activity_id'))$activity=$a;
-        if ($project===null||$project['customer_id']!==$profile->get('customer_id') ||
+        foreach ($cat['projects'] as $p)if ($p['id']===$target['project_id'])$project=$p;
+        foreach ($cat['activities'] as $a)if ($a['id']===$target['activity_id'])$activity=$a;
+        if ($project===null||$project['customer_id']!==$target['customer_id'] ||
             $project['visible']===false) {
             throw new RuntimeException('Configured Kimai project not available');
         }
-        if ($activity===null||!in_array($activity['project_id'],[null,$profile->get('project_id')],true) ||
+        if ($activity===null||!in_array($activity['project_id'],[null,$target['project_id']],true) ||
             $activity['visible']===false) throw new RuntimeException('Configured Kimai activity not available');
     }
 

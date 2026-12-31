@@ -85,7 +85,12 @@ final class WorkContextMatcher
                 };
                 if ($source===null||!($sources[$source]??false)) {
                     $event['chat_context']['topic_hints']=[];
+                    $event['client_labels']=[];
                 }
+            }
+            if (!($sources['ai_desktop']??false)&&isset($event['desktop_context'])) {
+                // Its title was read only under this source's consent.
+                $event['desktop_context']=null;$event['client_labels']=[];
             }
             $hint=$event['messenger_hint']??null;
             if (is_array($hint)&&(!($sources['telegram']??false)||
