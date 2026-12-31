@@ -54,8 +54,8 @@ test('all workflows use Node.js 24-compatible first-party actions', () => {
 test('release workflow retains all installer architectures and artifact safety options', () => {
   const release = readFileSync(join(workflows, 'desktop-release.yml'), 'utf8');
   assert.match(release, /runner:\s*macos-15\s*\n\s*target:\s*mac\s*\n\s*arch:\s*arm64/);
-  assert.match(release, /uses:\s*actions\/upload-artifact@v6/);
+  assert.match(release, /uses:\s*actions\/upload-artifact@v7/);
   assert.match(release, /if-no-files-found:\s*error/);
-  assert.match(release, /uses:\s*actions\/download-artifact@v7/);
+  assert.match(release, /uses:\s*actions\/download-artifact@v8/);
   assert.match(release, /merge-multiple:\s*true/);
 });
